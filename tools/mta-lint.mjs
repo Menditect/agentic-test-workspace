@@ -20,7 +20,7 @@ import process from 'node:process';
 import crypto from 'node:crypto';
 import net from 'node:net';
 
-export const LINTER_VERSION = "1.14.0";
+export const LINTER_VERSION = "1.15.0";
 const VERSION = LINTER_VERSION;
 
 // ==========================================
@@ -504,6 +504,74 @@ function processTable(rawTable) {
   };
 }
 
+function isStepLedgerHeaderRow(headers) {
+  const headerStr = (headers || []).join(' ').toLowerCase();
+  return headerStr.includes('step action') || headerStr.includes('output handle') || headerStr.includes('action & target');
+}
+
+/**
+ * Extracts Section 3's Step Ledger table, merging multi-case `###`/`#### Case 1..N` step tables
+ * on Backend Process or Frontend plans into a unified step ledger while keeping single-table plans untouched.
+ */
+function extractMergedStepLedgerTable(content, preParsedTables = null) {
+  const tables = preParsedTables || parseMarkdownTables(content);
+  const sec3Match = String(content || '').match(/##\s*3\.\s*(?:Test\s*Steps|Master\s*Step)[\s\S]*?(?=##\s*[4-9]\.|$)/i);
+  if (sec3Match) {
+    const sec3Text = sec3Match[0];
+    const sec3Lines = sec3Text.split(/\r?\n/);
+    const sec3Tables = parseMarkdownTables(sec3Text).filter(t => isStepLedgerHeaderRow(t.headers));
+    if (sec3Tables.length >= 2) {
+      const findPrecedingCaseLabel = (startLineOneBased, fallbackIdx) => {
+        for (let l = Math.min(sec3Lines.length - 1, startLineOneBased - 1); l >= 0; l--) {
+          const m = sec3Lines[l].match(/^\s*#{3,4}\s*(Case\s*\d+[^\r\n]*)/i);
+          if (m) return m[1].trim();
+        }
+        return `Case ${fallbackIdx + 1}`;
+      };
+      const baseHeaders = [...sec3Tables[0].headers];
+      const hasCaseCol = baseHeaders.some(h => /\bcase\b/i.test(h));
+      const mergedHeaders = hasCaseCol ? baseHeaders : ['Case', ...baseHeaders];
+      const mergedRows = [];
+      const mergedRawLines = [sec3Tables[0].rawLines[0], sec3Tables[0].rawLines[1]];
+      sec3Tables.forEach((tbl, tIdx) => {
+        const caseLabel = findPrecedingCaseLabel(tbl.startLine, tIdx);
+        for (const r of tbl.rows) {
+          const clone = { ...r };
+          if (!hasCaseCol) {
+            clone.Case = caseLabel;
+            clone._cells = [caseLabel, ...(r._cells || [])];
+          }
+          mergedRows.push(clone);
+        }
+        mergedRawLines.push(...tbl.rawLines.slice(2));
+      });
+      return {
+        startLine: sec3Tables[0].startLine,
+        headers: mergedHeaders,
+        rows: mergedRows,
+        rawLines: mergedRawLines,
+        _isMultiCaseSection3: true
+      };
+    }
+  }
+  return tables.find(t => isStepLedgerHeaderRow(t.headers)) || null;
+}
+
+export function isExemptFromLivePerturbationProbes(planContent) {
+  if (!planContent || typeof planContent !== 'string') return false;
+  const meta = extractMetadata(planContent);
+  if (meta && String(meta.category || '').trim().toLowerCase() === 'frontend') return true;
+  if (meta && ['process', 'integration'].includes(String(meta.test_type || '').trim().toLowerCase())) return true;
+  if (/^\s*#{3,4}\s*Case\s*2\b/im.test(planContent)) return true;
+  const merged = extractMergedStepLedgerTable(planContent);
+  if (!merged) return false;
+  if (merged._isMultiCaseSection3) return true;
+  const caseKey = Object.keys(merged.rows[0] || {}).find(k => /\bcase\b/i.test(k));
+  if (!caseKey) return false;
+  const distinctCases = new Set(merged.rows.map(r => String(r[caseKey] || '').trim()).filter(v => v && v !== '-'));
+  return distinctCases.size >= 2;
+}
+
 // ==========================================
 // Cryptographic Lock & Tamper Engine (PAT-124, ANTI-78)
 // ==========================================
@@ -512,14 +580,12 @@ export function computePlanHash(content) {
   // Slice before Section 5 / Section 6 so post-construction receipts in Section 6 never overwrite Section 3/4 tables
   const coreSectionsContent = content.split(/##\s*[56]\.\s*(?:Quality|Pre-Approval|Verification|Build\s*Receipt|Smoke\s*Audit)/i)[0] || content;
   const tables = parseMarkdownTables(coreSectionsContent);
-  let stepLedgerTable = null;
+  const stepLedgerTable = extractMergedStepLedgerTable(coreSectionsContent, tables);
   let variationMatrixTable = null;
 
   for (const t of tables) {
     const headerStr = t.headers.join(' ').toLowerCase();
-    if (!stepLedgerTable && (headerStr.includes('step action') || headerStr.includes('output handle') || headerStr.includes('action & target'))) {
-      stepLedgerTable = t;
-    } else if (!variationMatrixTable && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
+    if (!variationMatrixTable && !isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
       variationMatrixTable = t;
     }
   }
@@ -593,13 +659,11 @@ export function lockExecutionPlan(filePath, options = {}) {
     }));
     const coreSectionsContent = content.split(/##\s*[56]\.\s*(?:Quality|Pre-Approval|Verification|Build\s*Receipt|Smoke\s*Audit)/i)[0] || content;
     const coreTables = parseMarkdownTables(coreSectionsContent);
-    let stepLedgerTable = null;
+    const stepLedgerTable = extractMergedStepLedgerTable(coreSectionsContent, coreTables);
     let variationMatrixTable = null;
     for (const t of coreTables) {
       const headerStr = t.headers.join(' ').toLowerCase();
-      if (!stepLedgerTable && (headerStr.includes('step action') || headerStr.includes('output handle') || headerStr.includes('action & target'))) {
-        stepLedgerTable = t;
-      } else if (!variationMatrixTable && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
+      if (!variationMatrixTable && !isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
         variationMatrixTable = t;
       }
     }
@@ -1969,14 +2033,12 @@ export function lintExecutionPlan(filePath) {
   addCheck("Section 5: Quality & Compliance Checks Present", hasSection5, "Section 5 (Quality & Compliance / Pre-Approval Verification) missing", "MISSING_SEC_5");
 
   // 3. Find Master Step Specification Ledger
-  let stepLedgerTable = null;
+  const stepLedgerTable = extractMergedStepLedgerTable(content, tables);
   let variationMatrixTable = null;
 
   for (const t of tables) {
     const headerStr = t.headers.join(' ').toLowerCase();
-    if (!stepLedgerTable && (headerStr.includes('step action') || headerStr.includes('output handle') || headerStr.includes('action & target'))) {
-      stepLedgerTable = t;
-    } else if (!variationMatrixTable && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
+    if (!variationMatrixTable && !isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
       variationMatrixTable = t;
     }
   }
@@ -2072,8 +2134,46 @@ export function lintExecutionPlan(filePath) {
   }
 
 
+function extractDesignDecisionsSummary(content) {
+  const sec1Match = String(content || '').match(/##\s*1\.\s*(?:Purpose\s*&|Test\s*Objectives|Placement)[\s\S]*?(?=##\s*2\.|$)/i);
+  const sec1 = sec1Match ? sec1Match[0] : String(content || '');
+  const headingMatch = sec1.match(/###\s*(?:Key\s+Design\s+Decisions|Design\s+Decisions)[^\r\n]*\r?\n([\s\S]*?)(?=###\s+|##\s*2\.|$)/i);
+  if (!headingMatch) {
+    return { hasSection: false, decisionsCount: 0, decisionsNeedingSignOffCount: 0 };
+  }
+  const tables = parseMarkdownTables(headingMatch[1]);
+  if (!tables || tables.length === 0) {
+    return { hasSection: true, decisionsCount: 0, decisionsNeedingSignOffCount: 0 };
+  }
+  const tbl = tables[0];
+  const signOffIdx = tbl.headers.findIndex(h => /sign[-\s]?off|approval|confirm/i.test(String(h || '')));
+  let decisionsCount = 0;
+  let decisionsNeedingSignOffCount = 0;
+  for (const row of tbl.rows) {
+    const joined = row.map(c => String(c || '').trim()).join('');
+    if (!joined) continue;
+    decisionsCount++;
+    if (signOffIdx >= 0 && /\b(yes|true|required)\b/i.test(String(row[signOffIdx] || ''))) {
+      decisionsNeedingSignOffCount++;
+    }
+  }
+  return { hasSection: true, decisionsCount, decisionsNeedingSignOffCount };
+}
+
   // 4. Negative Anti-Pattern Scans
   scanAntiPatterns(content, stepLedgerTable, variationMatrixTable, addCheck);
+
+  // 4b. Design Decisions & Spec-vs-Code Resolution Ledger (PAT-127, non-blocking warning)
+  const warnings = [];
+  const decisionsInfo = extractDesignDecisionsSummary(content);
+  const specType = String(metadata?.spec_source?.type || '').trim().toLowerCase();
+  const isExternalSpec = Boolean(specType && specType !== 'model_baseline');
+  if (isExternalSpec && (!decisionsInfo.hasSection || decisionsInfo.decisionsCount === 0)) {
+    warnings.push({
+      code: 'MISSING_DESIGN_DECISIONS_LEDGER',
+      message: `Execution plan uses external specification ('spec_source.type: ${specType}') but Section 1 has no '### Key Design Decisions & Spec-vs-Code Resolutions' table (PAT-127). Document key choices, assumptions, and any spec-vs-code resolutions so reviewers can confirm them before approving.`
+    });
+  }
 
   const passedCount = checks.filter(c => c.pass).length;
   const totalCount = checks.length;
@@ -2119,6 +2219,9 @@ export function lintExecutionPlan(filePath) {
     totalCount,
     checks,
     errors,
+    warnings,
+    decisionsCount: decisionsInfo.decisionsCount,
+    decisionsNeedingSignOffCount: decisionsInfo.decisionsNeedingSignOffCount,
     stateControllerDirective,
     stateControllerBanner
   };
@@ -2172,10 +2275,12 @@ function validateStepLedgerRules(table, metadata, addCheck) {
       previousAction = 'Other';
     }
 
-    // Settings rule for backend unit tests (None / Stop), allowing Always / _Continue on Backend Integration teardown steps
-    const isBackendIntegration = isBackend && metadata && (
-      String(metadata.test_type || '').toLowerCase() === 'integration' ||
-      String(metadata.rollback || '').toLowerCase() === 'no'
+    // Settings rule for backend unit tests (None / Stop), allowing Always / _Continue on Backend Integration / Process teardown steps
+    const isBackendIntegration = isBackend && (
+      (metadata && ['integration', 'process'].includes(String(metadata.test_type || '').toLowerCase())) ||
+      (metadata && String(metadata.rollback || '').toLowerCase() === 'no') ||
+      Boolean(table._isMultiCaseSection3) ||
+      table.headers.some(h => /\bcase\b/i.test(h))
     );
     if (isBackend) {
       const settingsCol = Object.keys(row).find(k => k.toLowerCase().includes('settings') || k.toLowerCase().includes('exec'));
@@ -2749,7 +2854,7 @@ function validateFrontendLocatorTools(content, stepLedgerTable, metadata, addChe
     }
 
     // Check for widget locator anti-pattern specifying generic CreateMicroflowCallTestStep
-    const isWidgetLocator = /Locate_MxWidget_(?![A-Za-z0-9_]*ValidationMessage\b)|Locate_TextBox|Locate_Button|Locate_DropDown|Locate_DatePicker|Locate_CheckBox|Locate_RadioButtons|Locate_ReferenceSelector/i.test(rowText);
+    const isWidgetLocator = /(?:MenditectMxFrontendTestKit(?:Custom)?\.)?Locate_(?!MxPage\b|[A-Za-z0-9_]*ValidationMessage\b)[A-Za-z0-9_]+|Locate_MxWidget_(?![A-Za-z0-9_]*ValidationMessage\b)|Locate_TextBox|Locate_Button|Locate_DropDown|Locate_DatePicker|Locate_CheckBox|Locate_RadioButtons|Locate_ReferenceSelector/i.test(rowText);
     if (isWidgetLocator) {
       if (/CreateMicroflowCallTestStep/i.test(rowText)) {
         hasGenericWidgetLocator = true;
@@ -3170,15 +3275,16 @@ function validateIntentAndGroundTruth(metadata, content, stepLedgerTable, variat
     if (!Array.isArray(metadata.risks_covered) || metadata.risks_covered.length === 0) {
       addCheck("ANTI-70: Risk Coverage Presence", false, "risks_covered must be a non-empty array of risk items (ANTI-70)", "ANTI-70_EMPTY_RISK_MATRIX");
     } else {
-      const riskKeywordRegex = /\b(null|empty|exceed|unauthorized|negative|boundary|invalid|fail|failure|timeout|zero|overflow|exceeds|forbidden|exception|crash)\b/i;
+      const rubberStampRiskRegex = /^(?:happy\s*path(?:\s+works?)?|basic\s+functionality|microflow\s+(?:runs?|works?|executes?)|test\s+passes?|works?\s+as\s+expected|normal\s+flow|standard\s+case|verify\s+(?:microflow|logic|feature)|it\s+works)\.?$/i;
+      const riskKeywordRegex = /\b(null|empty|exceed|unauthorized|negative|boundary|invalid|fail|failure|timeout|zero|overflow|underflow|exceeds|forbidden|exception|crash|wrong|incorrect|mismatch|missing|duplicate|rounding|precision|threshold|limit|min|max|edge|error|regression|corrupt|stale|skip|leak|branch|default|fallback|calculation|validation|rollback|state|unexpected|unhandled|truncate|drift|denied|reject|conflict|range|division|model_baseline|limited\s+(?:business\s+)?context)\b/i;
       let hasTrivialRisk = false;
       let unresolvedScenario = null;
 
       for (const item of metadata.risks_covered) {
-        const riskText = (item && item.risk) ? String(item.risk) : '';
-        if (!riskKeywordRegex.test(riskText)) {
+        const riskText = (item && item.risk) ? String(item.risk).trim() : '';
+        if (riskText.length < 12 || rubberStampRiskRegex.test(riskText) || !riskKeywordRegex.test(riskText)) {
           hasTrivialRisk = true;
-          addCheck("ANTI-70: Non-Trivial Risk Mitigation", false, `Risk '${riskText}' does not address a non-trivial boundary or failure mode (ANTI-70)`, "ANTI-70_RUBBER_STAMP_RISK");
+          addCheck("ANTI-70: Non-Trivial Risk Mitigation", false, `Risk '${riskText}' does not address a concrete technical, boundary, or failure-mode risk (ANTI-70). When business context is limited, state the concrete parameter boundary, empty-input, calculation, or branch risk derived from the model.`, "ANTI-70_RUBBER_STAMP_RISK");
           break;
         }
 
@@ -3379,8 +3485,11 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
         });
       }
 
-      // Check direct CreateObject association bindings without PAT-07 sentinel retrieve (for non-data-seeding tests)
-      const isDataSeeding = metadata && metadata.test_intent === 'data_seeding';
+      // Check direct CreateObject association bindings without PAT-07 sentinel retrieve (for non-data-seeding / non-process tests)
+      const isDataSeeding = Boolean(
+        (metadata && (metadata.test_intent === 'data_seeding' || ['process', 'integration'].includes(String(metadata.test_type || '').toLowerCase()))) ||
+        stepLedgerTable._isMultiCaseSection3
+      );
       if (!isDataSeeding) {
         const createEqMatches = paramText.matchAll(/(?:[a-zA-Z0-9_]+)\s*=\s*([a-zA-Z0-9_]+)/g);
         for (const m of createEqMatches) {
@@ -3469,15 +3578,21 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
         }
       }
 
-      for (const h of boundHandles) {
-        const producer = handleProducers.get(h.toLowerCase());
-        if (producer && producer.type === 'CreateObject') {
-          directCreateToMicroflowErrors.push({
-            stepIdx: idx + 1,
-            handle: h,
-            producerStepIdx: producer.stepIdx,
-            entity: producer.entity || 'Unknown'
-          });
+      const isProcessSuite = Boolean(
+        (metadata && ['process', 'integration'].includes(String(metadata.test_type || '').toLowerCase())) ||
+        stepLedgerTable._isMultiCaseSection3
+      );
+      if (!isProcessSuite) {
+        for (const h of boundHandles) {
+          const producer = handleProducers.get(h.toLowerCase());
+          if (producer && producer.type === 'CreateObject') {
+            directCreateToMicroflowErrors.push({
+              stepIdx: idx + 1,
+              handle: h,
+              producerStepIdx: producer.stepIdx,
+              entity: producer.entity || 'Unknown'
+            });
+          }
         }
       }
     }
@@ -3489,6 +3604,20 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
   }
   if (/Assert\s+(?:Object\s+)?Count/i.test(ledgerRawText) && hasRetrieveFromTeststep) {
     hasSentinelCountAssertion = true;
+  }
+
+  // PAT-07 applies strictly to Object-type microflow parameters and entity associations.
+  // If Section 3 creates zero objects and declares zero object sentinel retrieves (primitive-only parameters),
+  // scalar empty/null/'' variations are passed directly without PAT-07 Retrieve-from-Teststep sentinels.
+  if (createdEntities.size === 0 && sentinelEntities.size === 0 && directCreateToMicroflowErrors.length === 0 && directCreateToCreateAssocErrors.length === 0) {
+    addCheck(
+      "PAT-07: Sentinel Filter for Null Parameter Boundaries",
+      true,
+      null,
+      null,
+      "Microflow test has no Object-type parameters (primitive-only inputs); PAT-07 object sentinel retrieve not required"
+    );
+    return;
   }
 
   // 5. Scan Section 4 for empty/null object parameter variations and enforce parameter-level sentinel matching
@@ -3503,7 +3632,7 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
 
     let cellEmptyFound = false;
 
-    // Check cells targeting object parameters or associations
+    // Check cells targeting object parameters or associations (ignore primitive/scalar attribute values)
     for (const row of variationMatrixTable.rows) {
       const rowLabel = targetColKey ? row[targetColKey] : Object.values(row)[0] || '';
       const cleanLabel = rowLabel.replace(/[`*_]/g, '').trim();
@@ -3513,15 +3642,25 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
       const cellVal = (row[sCol] || '').replace(/[`*_\s]/g, '').toLowerCase();
 
       if (cellVal === 'empty' || cellVal === 'null' || cellVal === "''" || cellVal === '""' || cellVal === '-' || cellVal === 'none' || cellVal === 'unassigned') {
-        cellEmptyFound = true;
         // Extract parameter/entity name
         let targetEntity = cleanLabel;
         const entMatch = cleanLabel.match(/(?:Step\s*\d+:?\s*)?\$?([A-Z][a-zA-Z0-9_]*)(?:\.([A-Z][a-zA-Z0-9_]*))?/);
+        const hasScalarAttribute = Boolean(entMatch && entMatch[2] && !/sentinel/i.test(entMatch[2]));
         if (entMatch) {
           targetEntity = entMatch[1];
         }
         const normEntity = targetEntity.replace(/^Step\s*\d+:?\s*/i, '').replace(/^Parameter\s*\$?/, '').replace(/[\$:._].*$/, '').trim();
+        const isKnownObjectTarget =
+          createdEntities.has(normEntity.toLowerCase()) ||
+          sentinelEntities.has(normEntity.toLowerCase()) ||
+          /Sentinel/i.test(cleanLabel) ||
+          /Filter/i.test(cleanLabel) ||
+          /Association/i.test(cleanLabel);
 
+        // Skip primitive microflow parameters or non-sentinel scalar entity attributes (e.g. Order.CustomerName = '')
+        if (!isKnownObjectTarget || hasScalarAttribute) continue;
+
+        cellEmptyFound = true;
         detectedEmptyScenarios.push({ col: sCol, name: scenName, entity: normEntity, rowLabel: cleanLabel });
 
         const sentinelRecord = sentinelEntities.get(normEntity.toLowerCase());
@@ -3574,8 +3713,11 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
     }
   }
 
-  // Check created entities for missing sentinels in backend microflow tests (non-data-seeding)
-  const isDataSeeding = metadata && metadata.test_intent === 'data_seeding';
+  // Check created entities for missing sentinels in backend microflow tests (non-data-seeding / non-process)
+  const isDataSeeding = Boolean(
+    (metadata && (metadata.test_intent === 'data_seeding' || ['process', 'integration'].includes(String(metadata.test_type || '').toLowerCase()))) ||
+    stepLedgerTable._isMultiCaseSection3
+  );
   if (!isDataSeeding && createdEntities.size > 0 && hasMicroflowCall) {
     for (const [entKey, entInfo] of createdEntities.entries()) {
       const sentinel = sentinelEntities.get(entKey);
@@ -3856,10 +3998,19 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
     }
   }
 
+  const extractRawStepsFromNode = (node) =>
+    (node && (node.testSteps || node.steps || node.TSTP_Teststeps || node.TSTP_TestSteps)) || [];
+  const extractRawVarItemsFromNode = (node) =>
+    (node && (node.dataVariationItems || node.variationItems || node.TCVI_TestcaseVariationItems || node.TCVI_TestCaseVariationItems || node.TVIM_TestsuiteVariationItems || node.TVIM_TestSuiteVariationItems)) || [];
+  const extractRawVarsFromNode = (node) =>
+    (node && (node.scenarios || node.dataVariations || node.TCVT_TestcaseVariations || node.TCVT_TestCaseVariations || node.TVRT_TestsuiteVariations || node.TVRT_TestSuiteVariations)) || [];
+
   const planContent = fs.readFileSync(planPath, 'utf-8');
   let serverData;
   if (pathsList.length === 1) {
-    serverData = JSON.parse(fs.readFileSync(pathsList[0], 'utf-8'));
+    const parsedSingle = JSON.parse(fs.readFileSync(pathsList[0], 'utf-8'));
+    const innerTc = parsedSingle.testCase && typeof parsedSingle.testCase === 'object' ? parsedSingle.testCase : null;
+    serverData = innerTc ? { ...innerTc, ...parsedSingle } : parsedSingle;
   } else {
     const casePayloads = pathsList.map((p, idx) => {
       const parsed = JSON.parse(fs.readFileSync(p, 'utf-8'));
@@ -3867,9 +4018,9 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
       return {
         ...tcObj,
         SequenceNumber: tcObj.SequenceNumber !== undefined ? tcObj.SequenceNumber : (tcObj.sequenceNumber !== undefined ? tcObj.sequenceNumber : (idx + 1)),
-        testSteps: parsed.testSteps || parsed.steps || tcObj.testSteps || tcObj.steps || [],
-        dataVariationItems: parsed.dataVariationItems || parsed.variationItems || tcObj.dataVariationItems || tcObj.variationItems || [],
-        dataVariations: parsed.scenarios || parsed.dataVariations || tcObj.scenarios || tcObj.dataVariations || [],
+        testSteps: extractRawStepsFromNode(parsed).length > 0 ? extractRawStepsFromNode(parsed) : extractRawStepsFromNode(tcObj),
+        dataVariationItems: extractRawVarItemsFromNode(parsed).length > 0 ? extractRawVarItemsFromNode(parsed) : extractRawVarItemsFromNode(tcObj),
+        dataVariations: extractRawVarsFromNode(parsed).length > 0 ? extractRawVarsFromNode(parsed) : extractRawVarsFromNode(tcObj),
         constructionErrors: parsed.constructionErrors !== undefined ? parsed.constructionErrors : (parsed.TCER_TestConstructionErrors || tcObj.TCER_TestConstructionErrors || 0)
       };
     });
@@ -3921,14 +4072,12 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
   }
   const tables = parseMarkdownTables(planContent);
 
-  let stepLedgerTable = null;
+  const stepLedgerTable = extractMergedStepLedgerTable(planContent, tables);
   let variationMatrixTable = null;
 
   for (const t of tables) {
     const headerStr = t.headers.join(' ').toLowerCase();
-    if (!stepLedgerTable && (headerStr.includes('step action') || headerStr.includes('output handle') || headerStr.includes('action & target'))) {
-      stepLedgerTable = t;
-    } else if (!variationMatrixTable && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
+    if (!variationMatrixTable && !isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || (headerStr.includes('scenario name') && headerStr.includes('scenario')))) {
       variationMatrixTable = t;
     }
   }
@@ -3965,7 +4114,7 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
     }
   }
   const plannedCaseCount = plannedCases.size > 0 ? plannedCases.size : 1;
-  const serverCases = serverData.testCases || serverData.testCaseList || [];
+  const serverCases = serverData.testCases || serverData.testCaseList || serverData.TCSE_TestCases || serverData.TCSE_Testcases || [];
 
   if (serverCases.length > 0) {
     const caseCountPass = serverCases.length === plannedCaseCount;
@@ -3998,9 +4147,9 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
 
   // Phase 1: Step Count & Action Type Parity (excluding PAT-115 decommissioned [TO DELETE] steps)
   const plannedSteps = stepLedgerTable ? stepLedgerTable.rows : [];
-  let rawServerSteps = serverData.testSteps || serverData.steps || [];
+  let rawServerSteps = extractRawStepsFromNode(serverData);
   if (rawServerSteps.length === 0 && serverCases.length > 0) {
-    rawServerSteps = serverCases.flatMap(tc => tc.testSteps || tc.steps || []);
+    rawServerSteps = serverCases.flatMap(tc => extractRawStepsFromNode(tc));
   }
 
   const decommissionedServerSteps = [];
@@ -4091,7 +4240,7 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
     const rowText = Object.values(r).join(' ');
     return !/Scenario\s*(?:Name|Desc)/i.test(rowText);
   }) : [];
-  const serverVarItems = serverData.dataVariationItems || serverData.variationItems || [];
+  const serverVarItems = extractRawVarItemsFromNode(serverData);
   const phase2Pass = plannedVarRows.length === serverVarItems.length;
   addCheck("Phase 2: Variation Item Registration Parity", phase2Pass, phase2Pass ? null : `Planned variation rows: ${plannedVarRows.length}, Server registered items: ${serverVarItems.length}`, "VARIATION_ITEM_MISMATCH", `Planned: ${plannedVarRows.length} | Registered: ${serverVarItems.length}`);
 
@@ -4106,7 +4255,7 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
 
   // Phase 3: Scenario Metadata (Columns, Names, Descriptions Value Parity)
   const scenarioCols = variationMatrixTable ? variationMatrixTable.headers.filter(h => /scenario\s*#?\d+/i.test(h)) : [];
-  const serverScenarios = serverData.scenarios || serverData.dataVariations || [];
+  const serverScenarios = extractRawVarsFromNode(serverData);
   const phase3CountPass = scenarioCols.length === serverScenarios.length;
   addCheck("Phase 3: Scenario Count Registration", phase3CountPass, phase3CountPass ? null : `Planned scenarios: ${scenarioCols.length}, Server scenarios: ${serverScenarios.length}`, "SCENARIO_COUNT_MISMATCH", `Planned: ${scenarioCols.length} | Server: ${serverScenarios.length}`);
 
@@ -4537,6 +4686,13 @@ function extractTcexObjectCount(step) {
   return oact || isOactTcexStep(step) ? '0' : null;
 }
 
+const TCEX_MFC_EMPTY_FLAG_FIELDS = [
+  'ReturnValueEmpty', 'ReturnValueIsEmpty', 'ReturnValueIsNull',
+  'IsReturnValueEmpty', 'OutputValueEmpty', 'PrimitiveValueEmpty'
+];
+
+const TCEX_RETURN_METADATA_FLAG_RE = /(?:empty|isnull|isempty|hasvalue|exists|compare)$/i;
+
 function readTcexReturnValueFromContainer(container, depth = 0) {
   if (!container || typeof container !== 'object' || Array.isArray(container) || depth > 3) return null;
   let sawNull = false;
@@ -4557,8 +4713,10 @@ function readTcexReturnValueFromContainer(container, depth = 0) {
     if (extracted !== null && extracted !== '') return extracted;
     if (extracted === '') sawEmptyStr = true;
   }
+  if (TCEX_MFC_EMPTY_FLAG_FIELDS.some(f => container[f] === true)) return 'empty';
   for (const [k, val] of Object.entries(container)) {
     if (val === undefined || val === null || !/returnvalue|primitivevalue|outputvalue/i.test(k)) continue;
+    if (TCEX_RETURN_METADATA_FLAG_RE.test(k)) continue;
     const extracted = unwrap(val);
     if (extracted !== null && extracted !== '') return extracted;
   }
@@ -4709,14 +4867,12 @@ export function extractPlanOracles(planContentOrPath) {
   }
 
   const tables = parseMarkdownTables(content);
-  let stepLedgerTable = null;
+  const stepLedgerTable = extractMergedStepLedgerTable(content, tables);
   const variationMatrixTables = [];
 
   for (const t of tables) {
     const headerStr = t.headers.join(' ').toLowerCase();
-    if (!stepLedgerTable && (headerStr.includes('step action') || headerStr.includes('output handle') || headerStr.includes('action & target'))) {
-      stepLedgerTable = t;
-    } else if (headerStr.includes('step target') || headerStr.includes('scenario #1') || headerStr.includes('#1 ') || (headerStr.includes('variation item') && t.headers.length >= 2)) {
+    if (!isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || headerStr.includes('#1 ') || (headerStr.includes('variation item') && t.headers.length >= 2))) {
       variationMatrixTables.push(t);
     }
   }
@@ -5090,6 +5246,35 @@ export function evaluateMutants(mutants, telemetryRS, options = {}) {
   };
 }
 
+function checkFreeTierTcexDiskPolicy(planPath) {
+  try {
+    const planDir = path.dirname(path.resolve(planPath));
+    const candidates = [
+      path.resolve(planDir, '..', '..', 'mta_config.json'),
+      path.resolve(planDir, '..', 'mta_config.json'),
+      path.resolve(process.cwd(), 'mta_config.json')
+    ];
+    const cfgPath = candidates.find(p => fs.existsSync(p));
+    if (!cfgPath) return { tcexPersistenceAllowed: false, forbiddenFiles: [] };
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8') || '{}');
+    const baseUrl = String(cfg.mta_base_url || '').trim().toLowerCase();
+    const mcpEndpoint = String(cfg.mcp_endpoint || '').trim().toLowerCase();
+    const isFreeHost = (u) => u.includes('services.menditect.com');
+    const hasPaidMtaMcp =
+      cfg.mta_license_tier !== 'free_exploratory' &&
+      ((Boolean(mcpEndpoint) && !isFreeHost(mcpEndpoint)) ||
+        (cfg.mta_license_tier === 'paid_enterprise' && Boolean(baseUrl) && !isFreeHost(baseUrl)));
+    if (hasPaidMtaMcp) return { tcexPersistenceAllowed: true, forbiddenFiles: [] };
+    const execDir = path.resolve(path.dirname(cfgPath), 'menditect-output', 'executable-tests');
+    const forbiddenFiles = fs.existsSync(execDir)
+      ? fs.readdirSync(execDir).filter(f => /^TCEX_.*\.json$/i.test(f)).map(f => `menditect-output/executable-tests/${f}`)
+      : [];
+    return { tcexPersistenceAllowed: false, forbiddenFiles };
+  } catch {
+    return { tcexPersistenceAllowed: true, forbiddenFiles: [] };
+  }
+}
+
 export function runMutationAudit(planPath, telemetryPath, options = {}) {
   if (!fs.existsSync(planPath)) {
     throw new Error(`Execution plan not found: ${planPath}`);
@@ -5117,7 +5302,18 @@ export function runMutationAudit(planPath, telemetryPath, options = {}) {
       errors: [{ code: 'NO_ORACLES_FOUND', message: 'Plan contains zero assertable oracles for verification.' }]
     };
   }
-  return evaluateMutants(oracles, telemetryPath, options);
+  const result = evaluateMutants(oracles, telemetryPath, options);
+  const tcexPolicy = checkFreeTierTcexDiskPolicy(planPath);
+  result.tcexPersistenceAllowed = tcexPolicy.tcexPersistenceAllowed;
+  if (!tcexPolicy.tcexPersistenceAllowed && tcexPolicy.forbiddenFiles.length > 0) {
+    result.valid = false;
+    result.errors = Array.isArray(result.errors) ? result.errors : [];
+    result.errors.push({
+      code: 'FREE_LICENSE_TCEX_DISK_WRITE_FORBIDDEN',
+      message: `Saving local TCEX_*.json files to disk is strictly Paid-only and requires the MTA Platform MCP server. Unauthorized file(s) detected: ${tcexPolicy.forbiddenFiles.join(', ')}.`
+    });
+  }
+  return result;
 }
 
 function collectSection4VariedAttributesAndEnums(planContent) {
@@ -5181,35 +5377,81 @@ function computePerturbedWireValue(dataType, rawVal, attrName, enumChoicesByAttr
   return null;
 }
 
-/**
- * Generates up to `maxProbes` safe, rollback-enforced perturbed TCEX_RQ payloads from Scenario #1
- * to test live runtime sensitivity via `MTA_plugin.execute-testcase`.
- */
-export function planInputPerturbationProbes(requestPayloads, planContent = '', options = {}) {
-  const maxProbes = Math.max(1, Math.min(8, Number(options.maxProbes || 4)));
-  const payloads = Array.isArray(requestPayloads) ? requestPayloads.filter(p => p && typeof p === 'object') : [];
-  if (payloads.length === 0) return { skipped: true, reason: 'No request_payload provided.', probes: [] };
-  const allRollbackSafe = payloads.every(p => {
-    const rb = String(p.RollbackTcseAfterExecution ?? 'Yes').trim().toLowerCase();
-    return rb === 'yes' || rb === 'true';
-  });
-  if (!allRollbackSafe) {
-    return { skipped: true, reason: 'RollbackTcseAfterExecution is not Yes (skipping live probes to avoid database mutation).', probes: [] };
+function collectRetrieveFilterAttributes(steps) {
+  const filterAttrs = new Set();
+  for (const st of steps || []) {
+    const oact = st?.TCEX_RQ_TestStepRunOact;
+    if (!oact || !/retrieve/i.test(String(oact.Action || ''))) continue;
+    const filterArrays = [
+      oact.TCEX_RQ_AttributeFilterRun,
+      oact.TCEX_RQ_Filter,
+      oact.AttributeFilters,
+      oact.Filters,
+      oact.TCEX_RQ_EntityValueRun?.TCEX_RQ_AttributeValueRun
+    ];
+    for (const arr of filterArrays) {
+      if (!Array.isArray(arr)) continue;
+      for (const f of arr) {
+        const name = String(f?.AttributeName || f?.Name || '').trim().toLowerCase();
+        if (name) filterAttrs.add(name);
+      }
+    }
+    const constraint = String(oact.Constraint || oact.XPathConstraint || '');
+    for (const m of constraint.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|!=|<|>|<=|>=)/g)) {
+      filterAttrs.add(m[1].toLowerCase());
+    }
   }
+  return filterAttrs;
+}
 
-  const basePayload = payloads[0];
-  const allSteps = Array.isArray(basePayload.TCEX_RQ_TestStepRun) ? basePayload.TCEX_RQ_TestStepRun : [];
-  if (allSteps.length === 0) return { skipped: true, reason: 'request_payload has empty TCEX_RQ_TestStepRun.', probes: [] };
+function payloadHasEmptyObjectListStep(payload) {
+  const steps = Array.isArray(payload?.TCEX_RQ_TestStepRun) ? payload.TCEX_RQ_TestStepRun : [];
+  return steps.some(s =>
+    s?.TCEX_RQ_TestStepRunOact?.UseEmptyObjectList === true ||
+    s?.TCEX_RQ_TestStepRunMfc?.UseEmptyObjectList === true
+  );
+}
 
-  const scenariosCount = planContent ? extractPlanOracles(planContent).scenariosCount : 1;
-  const baselineSteps = payloads.length === 1 && scenariosCount > 1 && allSteps.length % scenariosCount === 0
-    ? allSteps.slice(0, allSteps.length / scenariosCount)
-    : allSteps;
-  const safeBaselineSteps = baselineSteps.filter(s => String(s?.TCEX_RQ_TestStepRunOact?.Action || '').toLowerCase() !== 'persist');
+/**
+ * Detects unsafe `TCEX_RQ_Association.TCEX_RQ_AssociationValueRun[].MxObjectGUID` usage on
+ * in-memory exploratory `Create` steps (`RollbackTcseAfterExecution: "Yes"`), which crashes
+ * `MTA_plugin` with `IllegalArgumentException: requirement failed: Entity id should be not zero`.
+ */
+export function detectUnsafeExploratoryAssociations(requestPayloads) {
+  const payloads = Array.isArray(requestPayloads) ? requestPayloads : (requestPayloads ? [requestPayloads] : []);
+  const violations = [];
+  payloads.forEach((p, pIdx) => {
+    if (!p || typeof p !== 'object') return;
+    const rb = String(p.RollbackTcseAfterExecution ?? 'Yes').trim().toLowerCase();
+    if (rb !== 'yes' && rb !== 'true') return;
+    const steps = Array.isArray(p.TCEX_RQ_TestStepRun) ? p.TCEX_RQ_TestStepRun : [];
+    for (const st of steps) {
+      const oact = st?.TCEX_RQ_TestStepRunOact;
+      if (!oact || !/create/i.test(String(oact.Action || ''))) continue;
+      const assocs = Array.isArray(oact.TCEX_RQ_Association) ? oact.TCEX_RQ_Association : [];
+      for (const assoc of assocs) {
+        const vals = Array.isArray(assoc?.TCEX_RQ_AssociationValueRun) ? assoc.TCEX_RQ_AssociationValueRun : [];
+        const hasGuid = vals.some(v => v && Object.prototype.hasOwnProperty.call(v, 'MxObjectGUID'));
+        if (!hasGuid) continue;
+        violations.push({
+          payloadIndex: pIdx,
+          stepKey: st.Key ?? st.SequenceNumber ?? null,
+          entityName: String(oact.EntityQualifiedName || 'Entity'),
+          associationName: String(assoc?.AssociationQualifiedName || assoc?.AssociationName || 'Association'),
+          message:
+            `Payload #${pIdx + 1} Step ${st.Key ?? st.SequenceNumber ?? '?'} (${oact.EntityQualifiedName || 'Entity'}): ` +
+            `TCEX_RQ_Association.TCEX_RQ_AssociationValueRun[].MxObjectGUID is for MTA Server replay only and crashes in-memory exploratory runs with 'Entity id should be not zero'. ` +
+            `Use TCEX_RQ_Sfar with TestStepRunKey_output instead.`
+        });
+      }
+    }
+  });
+  return { valid: violations.length === 0, violations };
+}
 
-  const { variedAttrs, enumChoicesByAttr } = collectSection4VariedAttributesAndEnums(planContent);
+function collectProbeCandidatesForBaseline(safeBaselineSteps, variedAttrs, enumChoicesByAttr) {
+  const filterAttrs = collectRetrieveFilterAttributes(safeBaselineSteps);
   const candidates = [];
-
   for (let sIdx = 0; sIdx < safeBaselineSteps.length; sIdx++) {
     const st = safeBaselineSteps[sIdx];
     const mfc = st?.TCEX_RQ_TestStepRunMfc;
@@ -5238,6 +5480,7 @@ export function planInputPerturbationProbes(requestPayloads, planContent = '', o
         const attr = attrs[aIdx];
         const aName = String(attr?.AttributeName || '');
         if (!aName || /sentinel|autonumber/i.test(aName) || /autonumber|hash/i.test(String(attr?.DataType || ''))) continue;
+        if (filterAttrs.has(aName.toLowerCase())) continue;
         const isVaried = variedAttrs.has(aName.toLowerCase());
         if (variedAttrs.size > 0 && !isVaried) continue;
         const perturbed = computePerturbedWireValue(attr.DataType, attr.Value, aName, enumChoicesByAttr);
@@ -5254,15 +5497,84 @@ export function planInputPerturbationProbes(requestPayloads, planContent = '', o
       }
     }
   }
+  return candidates;
+}
+
+/**
+ * Generates up to `maxProbes` safe, rollback-enforced perturbed TCEX_RQ payloads from a nominal
+ * baseline scenario to test live runtime sensitivity via `MTA_plugin.execute-testcase`.
+ */
+export function planInputPerturbationProbes(requestPayloads, planContent = '', options = {}) {
+  const maxProbes = Math.max(1, Math.min(8, Number(options.maxProbes || 4)));
+  if (planContent && isExemptFromLivePerturbationProbes(planContent)) {
+    return {
+      skipped: true,
+      reason: 'Frontend and multi-case Backend Process suites are exempt from Stage 2 live input-perturbation probes.',
+      probes: []
+    };
+  }
+  const payloads = Array.isArray(requestPayloads) ? requestPayloads.filter(p => p && typeof p === 'object') : [];
+  if (payloads.length === 0) return { skipped: true, reason: 'No request_payload provided.', probes: [] };
+  const allRollbackSafe = payloads.every(p => {
+    const rb = String(p.RollbackTcseAfterExecution ?? 'Yes').trim().toLowerCase();
+    return rb === 'yes' || rb === 'true';
+  });
+  if (!allRollbackSafe) {
+    return { skipped: true, reason: 'RollbackTcseAfterExecution is not Yes (skipping live probes to avoid database mutation).', probes: [] };
+  }
+
+  const assocCheck = detectUnsafeExploratoryAssociations(payloads);
+  if (!assocCheck.valid) {
+    return { skipped: true, reason: assocCheck.violations[0].message, unsafeAssociations: assocCheck.violations, probes: [] };
+  }
+
+  const scenariosCount = planContent ? extractPlanOracles(planContent).scenariosCount : 1;
+  const { variedAttrs, enumChoicesByAttr } = collectSection4VariedAttributesAndEnums(planContent);
+  const orderedPayloads = [
+    ...payloads.filter(p => !payloadHasEmptyObjectListStep(p)),
+    ...payloads.filter(p => payloadHasEmptyObjectListStep(p))
+  ];
+
+  let chosenBase = null;
+  let chosenSteps = [];
+  let candidates = [];
+  for (const candidatePayload of orderedPayloads) {
+    const allSteps = Array.isArray(candidatePayload.TCEX_RQ_TestStepRun) ? candidatePayload.TCEX_RQ_TestStepRun : [];
+    if (allSteps.length === 0) continue;
+    const baselineSteps = payloads.length === 1 && scenariosCount > 1 && allSteps.length % scenariosCount === 0
+      ? allSteps.slice(0, allSteps.length / scenariosCount)
+      : allSteps;
+    const safeBaselineSteps = baselineSteps.filter(s => String(s?.TCEX_RQ_TestStepRunOact?.Action || '').toLowerCase() !== 'persist');
+    const found = collectProbeCandidatesForBaseline(safeBaselineSteps, variedAttrs, enumChoicesByAttr);
+    if (!chosenBase) {
+      chosenBase = candidatePayload;
+      chosenSteps = safeBaselineSteps;
+      candidates = found;
+    }
+    if (found.length > 0) {
+      chosenBase = candidatePayload;
+      chosenSteps = safeBaselineSteps;
+      candidates = found;
+      break;
+    }
+  }
+  if (!chosenBase || chosenSteps.length === 0) {
+    return { skipped: true, reason: 'request_payload has empty TCEX_RQ_TestStepRun.', probes: [] };
+  }
 
   candidates.sort((a, b) => a.priority - b.priority);
   const selected = candidates.slice(0, maxProbes);
   const probes = selected.map((cand, idx) => {
     const clonedPayload = JSON.parse(JSON.stringify({
-      ...basePayload,
+      ...chosenBase,
       RollbackTcseAfterExecution: 'Yes',
-      TCEX_RQ_TestStepRun: safeBaselineSteps
+      TCEX_RQ_TestStepRun: chosenSteps
     }));
+    clonedPayload.TCEX_RQ_TestStepRun.forEach((st, sIdx) => {
+      if (st && typeof st === 'object' && st.SequenceNumber !== undefined) {
+        st.SequenceNumber = sIdx + 1;
+      }
+    });
     if (cand.kind === 'mfc_param') {
       clonedPayload.TCEX_RQ_TestStepRun[cand.stepIdx].TCEX_RQ_TestStepRunMfc.TCEX_RQ_MicroflowParameter[cand.paramIdx].TCEX_RQ_MicroflowParameterValueRun[0].Value = cand.perturbedValue;
     } else {
@@ -5278,6 +5590,45 @@ export function planInputPerturbationProbes(requestPayloads, planContent = '', o
   });
 
   return { skipped: probes.length === 0, reason: probes.length === 0 ? 'No safely perturbable scalar inputs found.' : null, probes };
+}
+
+/**
+ * Evaluates manually dispatched lightweight perturbation probe `TCEX_RS` payloads against
+ * Scenario #1's baseline microflow output signature without requiring full Stage 1 oracle parity.
+ */
+export function evaluateManualProbePayloads(probePayloads, baselineTelemetry, scenariosCount = 1) {
+  const items = Array.isArray(probePayloads) ? probePayloads.filter(p => p && typeof p === 'object') : [];
+  if (items.length === 0) {
+    return { status: 'skipped', mode: 'manual_probe_payloads', reason: 'No probe_payloads provided.', probesPlanned: 0, probesExecuted: 0, probesSensitive: 0, durationMs: 0, probes: [] };
+  }
+  const baseFirst = Array.isArray(baselineTelemetry?.dispatches) && baselineTelemetry.dispatches.length > 0
+    ? baselineTelemetry.dispatches[0]
+    : baselineTelemetry;
+  const baselineSig = summarizeScenario1OutputSignature(baseFirst, scenariosCount);
+  const results = items.map((entry, idx) => {
+    const rawTele = entry.telemetry_payload && typeof entry.telemetry_payload === 'object' ? entry.telemetry_payload : entry;
+    const perturbedSig = summarizeScenario1OutputSignature(rawTele, 1);
+    return {
+      probeId: `PROBE_${String(idx + 1).padStart(2, '0')}`,
+      targetLabel: String(entry.targetLabel || entry.label || entry.mutated_field || `Manual Probe #${idx + 1}`),
+      originalValue: String(entry.originalValue ?? 'baseline'),
+      perturbedValue: String(entry.perturbedValue ?? 'perturbed'),
+      baselineOutput: baselineSig,
+      perturbedOutput: perturbedSig,
+      outputChanged: perturbedSig.toLowerCase() !== baselineSig.toLowerCase()
+    };
+  });
+  const probesSensitive = results.filter(r => r.outputChanged).length;
+  return {
+    status: 'executed',
+    mode: 'manual_probe_payloads',
+    probesPlanned: results.length,
+    probesExecuted: results.length,
+    probesSensitive,
+    sensitivityRate: results.length > 0 ? Math.round((probesSensitive / results.length) * 100) : 0,
+    durationMs: 0,
+    probes: results
+  };
 }
 
 function summarizeScenario1OutputSignature(tele, scenariosCount = 1) {
@@ -5579,6 +5930,7 @@ export function lintArtifacts(outputDir = 'menditect-output', options = {}) {
       if (
         mf &&
         !mf.startsWith('MenditectMxFrontendTestKit.') &&
+        !mf.startsWith('MenditectMxFrontendTestKitCustom.') &&
         !mf.startsWith('MenditectPlaywrightConnector.') &&
         !mf.startsWith('MtaPluginModule.')
       ) {
@@ -5886,6 +6238,12 @@ category: "Backend"
     if (fs.existsSync(validDataSeedingPlan)) {
       const res = lintExecutionPlan(validDataSeedingPlan);
       addCheck("Fixture: valid_data_seeding_plan.md passes", res.valid, `Expected valid data seeding plan without mandatory PAT-07, got invalid with ${res.errors.length} errors: ${res.errors.map(e => e.message).join('; ')}`);
+    }
+
+    const validPrimitiveNoPat07 = path.join(fixturesDir, 'valid_primitive_params_empty_no_pat07.md');
+    if (fs.existsSync(validPrimitiveNoPat07)) {
+      const res = lintExecutionPlan(validPrimitiveNoPat07);
+      addCheck("Fixture: valid_primitive_params_empty_no_pat07.md passes without PAT-07", res.valid, `Expected valid primitive-only microflow plan without PAT-07, got invalid with ${res.errors.length} errors: ${res.errors.map(e => e.message).join('; ')}`);
     }
 
     const validApprovedPlan = path.join(fixturesDir, 'valid_approved_plan.md');
@@ -6787,6 +7145,141 @@ category: "Backend"
         "PAT-126: planInputPerturbationProbes skips Rollback=No and generates rollback-safe probes for Section 4 varied inputs",
         rollbackNoPlan.skipped && !validProbePlan.skipped && validProbePlan.probes.length === 1 && validProbePlan.probes[0].targetLabel === 'Sales.Order.Amount' && validProbePlan.probes[0].perturbedValue === '0.00',
         `Unexpected probe plan: rollbackNo=${JSON.stringify(rollbackNoPlan)}, valid=${JSON.stringify(validProbePlan)}`
+      );
+
+      // ReturnValueEmpty: true regression (ORC_18): must extract 'empty', NOT 'true'
+      const emptyOracle = [{ id: 'ORC_18', scenarioNumber: 1, scenariosCount: 1, stepNumber: 5, stepName: 'Step 5', targetType: 'ReturnValue', operator: 'AMO_RET_EMPTY', originalExpected: 'empty', mutatedExpected: 'non-empty' }];
+      const auditEmptyFlag = evaluateMutants(emptyOracle, {
+        TCEX_RS_TestStepRun: [{ SequenceNumber: 5, TestStepRunType: 'MicroflowCall', Result: 'Executed', TCEX_RS_TestStepRunMfc: { ReturnValue: null, ReturnValueEmpty: true } }]
+      });
+      addCheck(
+        "PAT-126: extractTcexReturnValue treats ReturnValueEmpty=true as 'empty' (not boolean 'true')",
+        auditEmptyFlag.valid && auditEmptyFlag.evaluations[0]?.actualReturned === 'empty',
+        `Expected valid=true and actualReturned='empty', got valid=${auditEmptyFlag.valid}, actualReturned=${auditEmptyFlag.evaluations[0]?.actualReturned}`
+      );
+
+      // PAT-07 Retrieve filter attributes excluded & nominal baseline selected over UseEmptyObjectList payload
+      const pat07ProbePlan = planInputPerturbationProbes([
+        {
+          RollbackTcseAfterExecution: 'Yes',
+          TCEX_RQ_TestStepRun: [
+            { SequenceNumber: 1, TestStepRunType: 'Oact', TCEX_RQ_TestStepRunOact: { Action: 'Retrieve', UseEmptyObjectList: true } }
+          ]
+        },
+        {
+          RollbackTcseAfterExecution: 'Yes',
+          TCEX_RQ_TestStepRun: [
+            { Key: 1, SequenceNumber: 1, TestStepRunType: 'Oact', TCEX_RQ_TestStepRunOact: { Action: 'Create', EntityQualifiedName: 'CarRental.Car', TCEX_RQ_EntityValueRun: { TCEX_RQ_AttributeValueRun: [{ AttributeName: 'LicensePlate', DataType: 'StringType_limited', Value: 'VAL' }, { AttributeName: 'FreeKm', DataType: 'DecimalType', Value: '100' }] } } },
+            { Key: 2, SequenceNumber: 2, TestStepRunType: 'Oact', TCEX_RQ_TestStepRunOact: { Action: 'Retrieve', EntityQualifiedName: 'CarRental.Car', TCEX_RQ_AttributeFilterRun: [{ AttributeName: 'LicensePlate', Value: 'VAL' }] } }
+          ]
+        }
+      ], '');
+      addCheck(
+        "PAT-126: planInputPerturbationProbes skips Retrieve-filter attributes and prefers nominal payload over UseEmptyObjectList",
+        !pat07ProbePlan.skipped && pat07ProbePlan.probes.length === 1 && pat07ProbePlan.probes[0].targetLabel === 'CarRental.Car.FreeKm',
+        `Expected only CarRental.Car.FreeKm probe, got ${JSON.stringify(pat07ProbePlan)}`
+      );
+
+      // Unsafe exploratory TCEX_RQ_Association.MxObjectGUID detection
+      const unsafeAssocCheck = detectUnsafeExploratoryAssociations([{
+        RollbackTcseAfterExecution: 'Yes',
+        TCEX_RQ_TestStepRun: [{
+          Key: 2,
+          SequenceNumber: 2,
+          TestStepRunType: 'Oact',
+          TCEX_RQ_TestStepRunOact: {
+            Action: 'Create',
+            EntityQualifiedName: 'CarRental.Car',
+            TCEX_RQ_Association: [{ AssociationQualifiedName: 'CarRental.Car_CarSize', TCEX_RQ_AssociationValueRun: [{ MxObjectGUID: 0 }] }]
+          }
+        }]
+      }]);
+      addCheck(
+        "PAT-126: detectUnsafeExploratoryAssociations flags TCEX_RQ_Association.MxObjectGUID on in-memory Create steps",
+        !unsafeAssocCheck.valid && unsafeAssocCheck.violations.length === 1 && unsafeAssocCheck.violations[0].message.includes('TCEX_RQ_Sfar'),
+        `Expected unsafe association violation, got ${JSON.stringify(unsafeAssocCheck)}`
+      );
+
+      // Manual probe_payloads evaluator compares probe MFC return values against baseline without relaxing Stage 1
+      const manualProbeEval = evaluateManualProbePayloads(
+        [{ label: 'Car.Fuel -> Petrol', telemetry_payload: { TCEX_RS_TestStepRun: [{ SequenceNumber: 3, TestStepRunType: 'MicroflowCall', Result: 'Executed', TCEX_RS_TestStepRunMfc: { ReturnValue: '100' } }] } }],
+        { TCEX_RS_TestStepRun: [{ SequenceNumber: 5, TestStepRunType: 'MicroflowCall', Result: 'Executed', TCEX_RS_TestStepRunMfc: { ReturnValue: '120' } }] },
+        1
+      );
+      addCheck(
+        "PAT-126: evaluateManualProbePayloads evaluates lightweight 3-step probes against baseline MFC ReturnValue",
+        manualProbeEval.status === 'executed' && manualProbeEval.probesExecuted === 1 && manualProbeEval.probesSensitive === 1 && manualProbeEval.probes[0].outputChanged === true,
+        `Unexpected manual probe eval: ${JSON.stringify(manualProbeEval)}`
+      );
+
+      // MenditectMxFrontendTestKitCustom ANTI-79 widget locator generator enforcement
+      const customKitChecks = [];
+      validateFrontendLocatorTools(
+        "MenditectMxFrontendTestKitCustom",
+        {
+          rows: [
+            { "Step Action & Target": "CreateMicroflowCallTestStep (MenditectMxFrontendTestKitCustom.Locate_CustomGrid)" }
+          ]
+        },
+        { category: "Frontend" },
+        (name, pass, reason, code) => customKitChecks.push({ name, pass, reason, code })
+      );
+      const customWidCheck = customKitChecks.find(c => c.name.includes("Widget Locator Generator Mandate"));
+      addCheck(
+        "PAT-64 & ANTI-79: MenditectMxFrontendTestKitCustom.Locate_* enforces GenerateMicroflowCallTestStepLocateWidget",
+        Boolean(customWidCheck && customWidCheck.pass === false && customWidCheck.code === "ANTI-79_VIOLATION"),
+        `Expected ANTI-79_VIOLATION on generic CreateMicroflowCallTestStep for MenditectMxFrontendTestKitCustom.Locate_CustomGrid, got ${JSON.stringify(customKitChecks)}`
+      );
+
+      // Multi-Case Backend Process Section 3 merging & Stage 2 perturbation exemption
+      const multiCaseBackendPlan = [
+        "---",
+        "plan_id: EP_OrderProcess",
+        "category: Backend",
+        "test_type: process",
+        "status: DRAFT",
+        "---",
+        "## 1. Purpose & Scope",
+        "Process test.",
+        "## 2. Component Under Test",
+        "Sales.ACT_InvoiceOrder",
+        "## 3. Test Steps & Action Sequence",
+        "#### Case 1: Order Creation",
+        "| # | Step Action & Target | Input Handle | Output Handle | Parameters, Bindings & Initial Values | Embedded Assertions | Execution Settings |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| 1 | CreateObject (Sales.Order) | - | ord_1 | Number = 'ORD-1' | - | None / Stop |",
+        "#### Case 2: Invoice Generation",
+        "| # | Step Action & Target | Input Handle | Output Handle | Parameters, Bindings & Initial Values | Embedded Assertions | Execution Settings |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| 1 | CallMicroflow (Sales.ACT_InvoiceOrder) | ord_1 | inv_ok | Order = ord_1 | Assert Return Value == true | None / Stop |",
+        "## 4. Test Scenarios & Test Data",
+        "| Step Target | Scenario #1 |",
+        "| :--- | :--- |",
+        "| Scenario Name | ValidOrderInvoice |",
+        "| Scenario Description | Creates order in Case 1 and invoices in Case 2 |",
+        "| Case 2 Step 1: Assert Return Value | true |",
+        "## 5. Quality & Compliance Checks",
+        "Verified."
+      ].join("\n");
+      const mergedMulti = extractMergedStepLedgerTable(multiCaseBackendPlan);
+      const frontendExemptPlan = "---\nplan_id: EP_Fe\ncategory: Frontend\nstatus: DRAFT\n---\n## 3. Test Steps\n";
+      const procProbeSkip = planInputPerturbationProbes(
+        [{ RollbackTcseAfterExecution: "Yes", TCEX_RQ_TestStepRun: [{ SequenceNumber: 1, TestStepRunType: "Oact", TCEX_RQ_TestStepRunOact: { Action: "Create", EntityQualifiedName: "Sales.Order", TCEX_RQ_EntityValueRun: { TCEX_RQ_AttributeValueRun: [{ AttributeName: "Amount", DataType: "DecimalType", Value: "100" }] } } }] }],
+        multiCaseBackendPlan
+      );
+      const feProbeSkip = planInputPerturbationProbes(
+        [{ RollbackTcseAfterExecution: "Yes", TCEX_RQ_TestStepRun: [{ SequenceNumber: 1 }] }],
+        frontendExemptPlan
+      );
+      addCheck(
+        "Multi-Case Backend Process: Section 3 merges #### Case 1..N tables with Case labels",
+        Boolean(mergedMulti && mergedMulti._isMultiCaseSection3 && mergedMulti.rows.length === 2 && mergedMulti.rows[0].Case.includes("Case 1") && mergedMulti.rows[1].Case.includes("Case 2")),
+        `Expected 2 merged rows across Case 1 & Case 2, got ${JSON.stringify(mergedMulti?.rows)}`
+      );
+      addCheck(
+        "PAT-126 Exemption: Frontend and Multi-Case Backend Process plans skip Stage 2 live perturbation probes",
+        Boolean(procProbeSkip.skipped && feProbeSkip.skipped && isExemptFromLivePerturbationProbes(multiCaseBackendPlan) && isExemptFromLivePerturbationProbes(frontendExemptPlan)),
+        `Expected skipped probes for Frontend & Backend Process plans, got proc=${JSON.stringify(procProbeSkip)}, fe=${JSON.stringify(feProbeSkip)}`
       );
     }
   }
