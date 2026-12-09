@@ -38,7 +38,7 @@ Think of this workspace as the AI agent's dedicated command center containing:
 - **Agent Directives & Skills (`skills/`)**: Authoritative testing instructions and domain skills (synchronized from `Menditect/agentic-test-skills`) that teach the AI how to design, write, and execute MTA tests following Menditect standards.
 - **MCP Server Configurations (`mta`, `mta_plugin`, `StudioPro`) & Linter Engine (`tools/mta-lint.mjs` / `mta-linter` Studio Pro Extension)**: Standardized Model Context Protocol (MCP) bridges allowing the AI to interact with the MTA Cloud portal, local runtime plugins, and Mendix Studio Pro, paired with the deterministic `mta-lint.mjs` verification engine (executed via CLI in external AI IDEs or via the bundled `mta-linter` Studio Pro Web Extension inside `Menditect_AgenticTestSkills.mxmodule` for MAIA on Mendix 11.12+).
 - **Model Inspection & Search Index (`mxcli`, `.mxcli/catalog.db`)**: Fast offline search tools allowing the AI to inspect and understand your Mendix domain models, microflows, and dependencies.
-- **Test Artifacts (`menditect-output/execution-plans/`)**: Persistent Menditect test execution plans (`EP_*.md`), gate ledgers (`.mta-gate-ledger.json`), test results, and trace logs—cleanly separated from Mendix MAIA application build plans (`maia/plans/`).
+- **Test Artifacts (`mta/mta-output/execution-plans/`)**: Persistent Menditect test execution plans (`EP_*.md`), gate ledgers (`.mta-gate-ledger.json`), test results, and trace logs—cleanly separated from Mendix MAIA application build plans (`maia/plans/`).
 
 ## Prerequisites
 
@@ -93,9 +93,9 @@ When you run `npm run setup`, the wizard lets you choose between **3 workspace s
 
 | Setup Model | How Skills & Tools Are Stored | Pros | Cons | Best For |
 | :--- | :--- | :--- | :--- | :--- |
-| **`[1]` Central Tools Hub**<br>*(Recommended for Multi-App)*<br>`workspace_type: "custom"` | **Zero file duplication & zero symlinks.** `skills/`, `tools/`, and `bin/` remain strictly inside the central `agentic-test-workspace` repo. Each lightweight app workspace points directly to the central hub via `mta_config.json`, IDE MCP configs, and thin directive files. | • **Single-point update:** Run `npm run update` once in `agentic-test-workspace` to upgrade all linked app workspaces.<br>• Ultra-lightweight per-app folders (only `mta_config.json`, `.env`, `menditect-output/`, and thin IDE pointers).<br>• Zero Mendix `.mpr` repo pollution. | • All linked app workspaces upgrade simultaneously when the central hub updates.<br>• Moving/renaming the central hub folder requires re-running `npm run setup`. | Developers, QA engineers, and consultants working across **multiple Mendix apps** on one machine. |
+| **`[1]` Central Tools Hub**<br>*(Recommended for Multi-App)*<br>`workspace_type: "custom"` | **Zero file duplication & zero symlinks.** `skills/`, `tools/`, and `bin/` remain strictly inside the central `agentic-test-workspace` repo. Each lightweight app workspace points directly to the central hub via `mta_config.json`, IDE MCP configs, and thin directive files. | • **Single-point update:** Run `npm run update` once in `agentic-test-workspace` to upgrade all linked app workspaces.<br>• Ultra-lightweight per-app folders (only `mta_config.json`, `.env`, `mta/mta-output/`, and thin IDE pointers).<br>• Zero Mendix `.mpr` repo pollution. | • All linked app workspaces upgrade simultaneously when the central hub updates.<br>• Moving/renaming the central hub folder requires re-running `npm run setup`. | Developers, QA engineers, and consultants working across **multiple Mendix apps** on one machine. |
 | **`[2]` Standalone Subfolder Workspace**<br>*(Single-App Isolated)*<br>`workspace_type: "clone_root"` | Clones `agentic-test-workspace` as a subfolder inside a single app workspace and copies `skills/` and `tools/` into the parent workspace folder. | • Complete version isolation per workspace.<br>• Self-contained folder structure.<br>• Zero Mendix `.mpr` repo pollution. | • Requires running `npm run update` separately inside each workspace.<br>• Duplicates `skills/` and `tools/` across workspaces. | Testing a **single Mendix application** or pinning a specific skill/linter version for one project. |
-| **`[3]` Direct Mendix Project Workspace**<br>*(In-Repo Collaboration — Mendix 11.12+)*<br>`workspace_type: "mendix_project"` | Installs [Menditect MTA Agentic Tools & Skills](https://marketplace.mendix.com/link/component/305457) (`MenditectMtaAgenticToolsSkills.mxmodule`, Component `305457`, containing the `mta-linter` Studio Pro Web Extension and `skillssource/_modules/menditect_agentictestskills/`), `mta_config.json`, and `menditect-output/execution-plans/` directly inside the Mendix `.mpr` project folder. | • Everything lives inside the Mendix Git/Team Server repository.<br>• Native **Studio Pro MAIA (Mendix 11.12+)** integration with automatic skill sync and built-in `mta-linter` extension tools.<br>• Keeps Menditect test plans (`menditect-output/execution-plans/`) separate from MAIA build plans (`maia/plans/`). | • Commits test plans and AI config into the Mendix app repository.<br>• Requires **Mendix 11.12+** (for Mendix `< 11.12`, use Option `[1]` or `[2]`). | Teams using **Studio Pro MAIA (11.12+)** or sharing execution plans directly via the Mendix project repository. |
+| **`[3]` Direct Mendix Project Workspace**<br>*(In-Repo Collaboration — Mendix 11.12+)*<br>`workspace_type: "mendix_project"` | Installs [Menditect MTA Agentic Tools & Skills](https://marketplace.mendix.com/link/component/305457) (`MenditectMtaAgenticToolsSkills.mxmodule`, Component `305457`, containing the `mta-linter` Studio Pro Web Extension and `skillssource/_modules/menditect_agentictestskills/`), `mta_config.json`, and `mta/mta-output/execution-plans/` directly inside the Mendix `.mpr` project folder. | • Everything lives inside the Mendix Git/Team Server repository.<br>• Native **Studio Pro MAIA (Mendix 11.12+)** integration with automatic skill sync and built-in `mta-linter` extension tools.<br>• Keeps Menditect test plans (`mta/mta-output/execution-plans/`) separate from MAIA build plans (`maia/plans/`). | • Commits test plans and AI config into the Mendix app repository.<br>• Requires **Mendix 11.12+** (for Mendix `< 11.12`, use Option `[1]` or `[2]`). | Teams using **Studio Pro MAIA (11.12+)** or sharing execution plans directly via the Mendix project repository. |
 
 #### Directory Layout Example: Option `[1]` Central Tools Hub (Multi-App)
 ```text
@@ -110,13 +110,13 @@ C:\projects\menditect\
 │   ├── mta_config.json              <-- Points `skills_dir` & `tools_dir` to ..\agentic-test-workspace
 │   ├── .env                         <-- App Alpha tokens & secrets
 │   ├── AGENTS.md / CLAUDE.md        <-- Thin pointer directives to central hub
-│   └── menditect-output\            <-- App Alpha Execution Plans (EP_*.md)
+│   └── mta/mta-output\            <-- App Alpha Execution Plans (EP_*.md)
 │
 └── app-beta-workspace\              <-- Open this folder in your AI IDE for App Beta
     ├── mta_config.json              <-- Points `skills_dir` & `tools_dir` to ..\agentic-test-workspace
     ├── .env                         <-- App Beta tokens & secrets
     ├── AGENTS.md / CLAUDE.md        <-- Thin pointer directives to central hub
-    └── menditect-output\            <-- App Beta Execution Plans (EP_*.md)
+    └── mta/mta-output\            <-- App Beta Execution Plans (EP_*.md)
 ```
 
 ---
@@ -150,7 +150,7 @@ The interactive wizard guides you through configuration in a few steps:
 - **Automated MTA Plugin & Marketplace Module Setup**:
   - **MTA Plugin (`MtaPluginModule.mxmodule`, ID `214717`)**: If `MtaPluginModule.mxmodule` is not detected in `<projectDir>/modules/` (or if its constants are not yet configured), the wizard downloads the latest version matching your Mendix major version (9, 10, or 11) via `mxcli`, prompts for `ApplicationInstanceToken` (license key / instance token), `MTAConnectionUsername` and `MTAConnectionPassword` (provided in your welcome email for Free Exploratory users, or under **App > Instances > Details** in the MTA portal for Paid users), `MTAConnectionUrl` (`wss://services.menditect.com` for Free Exploratory or `wss://<your-mta-server>` for Paid MTA), `EnableMcpServer` (`True`), and `McpServerAccessToken`, automatically configures `ConnectionMethod = 'AfterStartup'`, and configures `MtaPluginModule.ASU_Setup_Connection_MTA` on your project's `AfterStartup` microflow.
   - **Paid MTA Add-on Modules & Playwright Driver Bundle**: If a paid MTA server is configured, the wizard also downloads the compatible Mendix 9/10/11 versions of **Menditect Mx Frontend TestKit (`206637`)**, **Menditect Playwright Connector (`214764`)**, and **Menditect MTA Commons (`254123`)** into `modules/`, and downloads the matching **`driver-bundle-<version>.jar`** into `userlib/`.
-  - **MAIA Add-on Module (`MenditectMtaAgenticToolsSkills.mxmodule`, ID `305457`)**: When configuring a Direct Mendix Project Workspace (Mendix 11.12+), the wizard automatically downloads and imports [Menditect MTA Agentic Tools & Skills](https://marketplace.mendix.com/link/component/305457) (`MenditectMtaAgenticToolsSkills.mxmodule`) into `modules/`, extracts the skills into `skillssource/_modules/menditect_agentictestskills/`, creates/updates `skillssource/AGENTS.md` and `AGENTS.md`, and creates `menditect-output/execution-plans/`.
+  - **MAIA Add-on Module (`MenditectMtaAgenticToolsSkills.mxmodule`, ID `305457`)**: When configuring a Direct Mendix Project Workspace (Mendix 11.12+), the wizard automatically downloads and imports [Menditect MTA Agentic Tools & Skills](https://marketplace.mendix.com/link/component/305457) (`MenditectMtaAgenticToolsSkills.mxmodule`) into `modules/`, extracts the skills into `skillssource/_modules/menditect_agentictestskills/`, creates/updates `skillssource/AGENTS.md` and `AGENTS.md`, and creates `mta/mta-output/execution-plans/`.
 - **Model Inspection Source**: Lets you select between `mxcli` (standalone offline engine) or `Studio Pro MCP` (live IDE integration), while using `mxcli` in the background for project analysis.
 - **MTA & Instance Setup**: Scans your project for existing MTA application instances, configures connection settings, and isolates secrets into the workspace's `.env` file.
 - **Exploratory Execution Strategy**: Select your preferred AI velocity (`exploratory_execution_mode`). Choose `auto_execute` (default) for instant 1-turn test feedback (< 3s total latency) with plan generation and JVM rollback, or `prompt_approval` to require explicit plan sign-off at Checkpoint 1 before running.
@@ -205,7 +205,7 @@ When you install [Menditect MTA Agentic Tools & Skills](https://marketplace.mend
 2. **Syncs Menditect Skills & Directives:** Synchronizes all Menditect skills into `<MendixProjectDir>/skillssource/_modules/menditect_agentictestskills/` and creates or updates `<MendixProjectDir>/skillssource/AGENTS.md` and `<MendixProjectDir>/AGENTS.md` (preserving any custom instructions outside the managed block).
 3. **Registers Native MAIA Tools:** Registers all **14 canonical `mta-lint.mjs` tools** (`get_config`, `update_config`, `get_state`, `update_state`, `lint_plan`, `pre_exec_check`, `stage_placement`, `pre_build_check`, `lock_plan`, `verify_lock`, `smoke_audit`, `mutation_audit`, `list_plans`, `open_mta_url`) natively inside MAIA.
 4. **Full Paid MTA & Regression Test Integration:** When the paid MTA server is configured, takes care of its integration with MAIA, allowing you to persist tests at all levels in MTA to keep them as regression tests with a single prompt.
-5. **Clean Execution Plan Storage:** Persists all Menditect test execution plans (`EP_*.md`) to `<MendixProjectDir>/menditect-output/execution-plans/` via `lint_plan(persist: true)`, keeping Menditect **test plans** cleanly separated from MAIA **application build plans** (`maia/plans/`).
+5. **Clean Execution Plan Storage:** Persists all Menditect test execution plans (`EP_*.md`) to `<MendixProjectDir>/mta/mta-output/execution-plans/` via `lint_plan(persist: true)`, keeping Menditect **test plans** cleanly separated from MAIA **application build plans** (`maia/plans/`).
 
 The managed directive block in `skillssource/AGENTS.md` and `AGENTS.md` is:
 
@@ -223,7 +223,7 @@ The managed directive block in `skillssource/AGENTS.md` and `AGENTS.md` is:
 - **SAFE EXECUTION:** Always execute tests with transaction rollback (`RollbackTcseAfterExecution: "Yes"`, `ExecutorUsername: "MxAdmin"`, `ApplySecurityExecutor: "NONE"`).
 - **EXECUTION STRATEGY SEGREGATION:**
   1. **IN-MEMORY EXPLORATORY (Plugin):** Allowed to auto_execute ONLY when using MTA_plugin.execute-testcase (zero database mutation, safe rollback) and MAIA Plan Mode is disabled.
-  2. **MAIA PLAN MODE & TEST PLAN LOCATION (Mendix 11.12+):** If MAIA Plan Mode is enabled, treat as `prompt_approval` (auto-execution is strictly prohibited). Across all Mendix versions `>= 11.12`, MAIA MUST always write Menditect test execution plans (`EP_*.md`) in the canonical 6-section format (`references/execution-plan-template.md`) to `menditect-output/execution-plans/` via `lint_plan(persist: true)`, keeping Menditect test plans cleanly separated from MAIA application build plans (`maia/plans/`).
+  2. **MAIA PLAN MODE & TEST PLAN LOCATION (Mendix 11.12+):** If MAIA Plan Mode is enabled, treat as `prompt_approval` (auto-execution is strictly prohibited). Across all Mendix versions `>= 11.12`, MAIA MUST always write Menditect test execution plans (`EP_*.md`) in the canonical 6-section format (`references/execution-plan-template.md`) to `mta/mta-output/execution-plans/` via `lint_plan(persist: true)`, keeping Menditect test plans cleanly separated from MAIA application build plans (`maia/plans/`).
   3. **PERSISTENT MTA PLATFORM MUTATIONS:** STRICTLY PROHIBITED from auto-executing. Before calling ANY mutating MTA server tools (CreateTestSuite, CreateTestCase, CreateObjectActionTestStep, etc.), the agent MUST pause and receive explicit, unambiguous user approval for Checkpoint 1 (Execution Plan) and Checkpoint 2 (Placement Summary). Never bypass this gate based on automated linter passes or context compaction summaries.
 - **MTA LICENSE TIER & CAPABILITIES:**
   * If `MTA` MCP server is not configured and `MtaPluginModule.MTAConnectionUrl` is `wss://services.menditect.com`, the user is operating under the **Free MTA Exploratory License**.
@@ -235,7 +235,7 @@ The managed directive block in `skillssource/AGENTS.md` and `AGENTS.md` is:
 
 ## Switching Between Workspace Setup Models
 
-You can switch an existing workspace from any setup model (`[1]`, `[2]`, or `[3]`) to another at any time without losing your MTA settings, credentials (`.env`), or Execution Plans (`menditect-output/execution-plans/`).
+You can switch an existing workspace from any setup model (`[1]`, `[2]`, or `[3]`) to another at any time without losing your MTA settings, credentials (`.env`), or Execution Plans (`mta/mta-output/execution-plans/`).
 
 Simply run `npm run setup` inside `agentic-test-workspace`. The setup wizard automatically detects and pre-populates your existing `mta_config.json` and `.env` values so you can press **[Enter]** through all connection settings and only change your **Workspace Location Strategy**.
 
@@ -249,7 +249,7 @@ If you previously cloned `agentic-test-workspace` inside a single app workspace 
 3. Select **`[1] Central Tools Hub — Multi-App / Shared Engine`** and enter the path to your existing app workspace folder.
 4. Confirm the summary. The wizard will:
    - Update `mta_config.json`, IDE MCP configs, and agent directives (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) to point directly to the central hub's `skills/` and `tools/`.
-   - Prompt to **automatically remove the redundant local `skills/` and `tools/` copies** from your app workspace while keeping `menditect-output/` and `.env` intact.
+   - Prompt to **automatically remove the redundant local `skills/` and `tools/` copies** from your app workspace while keeping `mta/mta-output/` and `.env` intact.
 
 ### Scenario B: Switching from `[1] Central Tools Hub` $\rightarrow$ `[2] Standalone Subfolder`
 If you want to decouple a linked app workspace from the central hub so it has its own isolated version of `skills/` and `tools/`:
@@ -261,10 +261,10 @@ If you want to decouple a linked app workspace from the central hub so it has it
 - **From `[3] Direct Mendix Project` $\rightarrow$ `[1]` or `[2]`:**
   1. Run `npm run setup` in `agentic-test-workspace` and select **`[1] Central Tools Hub`** (or **`[2] Standalone Subfolder`**).
   2. When prompted for your Mendix `.mpr` path, point to your Mendix project folder. The wizard automatically reads your existing settings from the Mendix project's `mta_config.json` and `.env`.
-  3. Upon completion, the wizard offers to **automatically migrate `menditect-output/` (including all `EP_*.md` execution plans)** into the new external workspace and clean up the old `mta_config.json`, `.env`, `skills/`, and IDE MCP files from your Mendix `.mpr` directory so your Mendix Git status is clean.
+  3. Upon completion, the wizard offers to **automatically migrate `mta/mta-output/` (including all `EP_*.md` execution plans)** into the new external workspace and clean up the old `mta_config.json`, `.env`, `skills/`, and IDE MCP files from your Mendix `.mpr` directory so your Mendix Git status is clean.
 - **From `[1]` or `[2]` $\rightarrow$ `[3] Direct Mendix Project`:**
   1. Run `npm run setup` in `agentic-test-workspace` and select **`[3] Direct Mendix Project Workspace`**.
-  2. If an external workspace was previously configured, the wizard offers to **copy your existing `menditect-output/` execution plans** directly into the Mendix project folder.
+  2. If an external workspace was previously configured, the wizard offers to **copy your existing `mta/mta-output/` execution plans** directly into the Mendix project folder.
 
 ---
 
@@ -401,7 +401,7 @@ These local runners automatically export `MTA_CONFIG_PATH` pointing to the works
 | **Live MTA Server MCP** | Connects to the MTA primitive tools server (`mcp_endpoint`), tests JSON-RPC handshake, and validates Bearer token authentication. |
 | **Live MTA Plugin MCP** | Connects to the local Mendix runtime plugin (`plugin_mcp_url`), checks handshake response, and verifies authorization. |
 | **Live Studio Pro MCP** | *(If `model_source: "studiopro"`)* Verifies live connection to the Mendix Studio Pro MCP server (`studiopro_mcp_url`). |
-| **MTA Linter Engine & MAIA Extension** | Runs the 87-check `tools/mta-lint.mjs` self-test suite, and for `mendix_project` workspaces verifies that `Menditect_AgenticTestSkills.mxmodule` (with the bundled `mta-linter` Studio Pro Web Extension), `skillssource/_modules/menditect_agentictestskills/`, and `menditect-output/execution-plans/` are properly installed. |
+| **MTA Linter Engine & MAIA Extension** | Runs the 87-check `tools/mta-lint.mjs` self-test suite, and for `mendix_project` workspaces verifies that `Menditect_AgenticTestSkills.mxmodule` (with the bundled `mta-linter` Studio Pro Web Extension), `skillssource/_modules/menditect_agentictestskills/`, and `mta/mta-output/execution-plans/` are properly installed. |
 | **Mendix Git & Add-on Hygiene** | Validates that Git is properly prepared for MTA Add-on modules (`.gitignore` rules to prevent merge conflicts on generated Java actions/proxies per [Menditect Documentation](https://documentation.menditect.com/installation/import-plugin#prepare-git)). |
 
 > [!TIP]
@@ -436,7 +436,7 @@ When using the extension in Studio Pro:
    - **MTA Exploratory Free Edition:** Requires only an **Application Instance Token** (with a 1-click free request button) and a local **Plugin MCP Bearer Token** of your choice.
    - **MTA Functional (paid license):** Requires your **MTA Server URL** and a **Bearer Token** created in MTA via a Service Account (with *Primitive Tools* scope).
 2. **One-Click Maintenance:** Automatically downloads and configures the MTA Plugin module, updates `.gitignore`, and sets runtime constants.
-3. **Deterministic Safety:** MAIA uses native extension tools to lint test plans and verify rollback flags before executing tests, ensuring test execution plans live in `menditect-output/execution-plans/` and application models remain untouched.
+3. **Deterministic Safety:** MAIA uses native extension tools to lint test plans and verify rollback flags before executing tests, ensuring test execution plans live in `mta/mta-output/execution-plans/` and application models remain untouched.
 
 <!-- BEGIN_SHARED_MTA_CONFIG_CONTRACT -->
 ## Configuration Contract (`mta_config.json`) & Resolution Hierarchy
@@ -452,8 +452,8 @@ All Menditect Agentic Test Skills strictly consume `mta_config.json` as the prim
   "workspace_dir": "C:\\Projecten\\mta-trial",
   "skills_dir": "C:\\Projecten\\mta-trial\\skills",
   "skills_style": "standard",
-  "mta_output_path": "C:\\Projecten\\mta-trial\\menditect-output",
-  "execution_plans_dir": "C:\\Projecten\\mta-trial\\menditect-output\\execution-plans",
+  "mta_output_path": "C:\\Projecten\\mta-trial\\mta\\mta-output",
+  "execution_plans_dir": "C:\\Projecten\\mta-trial\\mta\\mta-output\\execution-plans",
   "execution_plan_collapsible": true,
   "exploratory_execution_mode": "auto_execute",
   "mendix_version": "11.12.011",

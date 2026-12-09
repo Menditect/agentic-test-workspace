@@ -351,7 +351,7 @@ async function runWizardLoop(state) {
     } else if (currentStep === 'workspace_dir') {
       console.log('\n--- Target External Workspace Directory ---');
       console.log('Specify the external folder (outside your Mendix project) where this app\'s');
-      console.log('workspace files (mta_config.json, .env, and menditect-output/ test plans) should live.');
+      console.log('workspace files (mta_config.json, .env, and mta/mta-output/ test plans) should live.');
       console.log(`(Skills and CLI tools will remain in the Central Hub: ${toolsRootDir})`);
       console.log('*(Note: For in-Studio Pro MAIA usage on Mendix 11.12+, configure MTA directly inside');
       console.log('  Studio Pro via Extensions > Menditect MTA instead of running this external setup script.)*\n');
@@ -1351,7 +1351,35 @@ async function runWizardLoop(state) {
         goBack = true;
       } else {
         state.exploratoryMode = ans.trim() === '2' ? 'prompt_approval' : 'auto_execute';
-        nextStep = 'summary_review';
+        nextStep = 'auto_update_prefs';
+      }
+    } else if (currentStep === 'auto_update_prefs') {
+      console.log('\n================================================================================');
+      console.log(' AUTOMATIC UPDATES (Optional — Default: Off)');
+      console.log('================================================================================');
+      console.log(' 1. Auto-download new versions of MTA Skills & Tools:');
+      console.log('    • Advantage: Keeps AI testing rules, Execution Plan linter checks, and');
+      console.log('      bug-fix workflows automatically aligned with the latest Menditect releases.');
+      console.log('');
+      console.log(' 2. Keep the MTA Plugin module (MtaPluginModule) up to date:');
+      console.log('    • Advantage: Automatically installs new MtaPluginModule Marketplace releases');
+      console.log('      so your local app stays compatible with new MTA features and security fixes.');
+      console.log('================================================================================\n');
+
+      const skillsDefault = state.autoUpdateSkills === true ? 'y' : 'n';
+      const skillsAns = await ask('Auto-download new versions of MTA Skills & Tools? (y/n)', skillsDefault);
+      if (isBack(skillsAns)) {
+        goBack = true;
+      } else {
+        state.autoUpdateSkills = skillsAns.trim().toLowerCase().startsWith('y');
+        const pluginDefault = state.autoUpdateMtaPlugin === true ? 'y' : 'n';
+        const pluginAns = await ask('Keep the MTA Plugin module (MtaPluginModule) up to date? (y/n)', pluginDefault);
+        if (isBack(pluginAns)) {
+          goBack = true;
+        } else {
+          state.autoUpdateMtaPlugin = pluginAns.trim().toLowerCase().startsWith('y');
+          nextStep = 'summary_review';
+        }
       }
     } else if (currentStep === 'summary_review') {
       const mcpSource = state.modelSource === '2' ? 'studiopro' : 'mxcli';
@@ -1383,15 +1411,16 @@ async function runWizardLoop(state) {
       console.log(` [8] Plugin MCP URL:     ${state.pluginUrl || '(none)'}`);
       console.log(` [9] Plugin Token:       ${pluginTokenPreview}`);
       console.log(` [10] Exploratory Mode:  ${state.exploratoryMode === 'auto_execute' ? 'Auto-Execute (1-turn fast local testing)' : 'Prompt Approval (halt at Checkpoint 1)'}`);
+      console.log(` [11] Auto-Updates:      Skills & Tools: ${state.autoUpdateSkills === true ? 'On' : 'Off (default)'} | MTA Plugin: ${state.autoUpdateMtaPlugin === true ? 'On' : 'Off (default)'}`);
       console.log('================================================================================\n');
 
       console.log('Options:');
       console.log('  • Press [Enter] or type "y" to confirm and save this configuration');
-      console.log('  • Type a number [1-10] to jump directly to and edit that setting');
+      console.log('  • Type a number [1-11] to jump directly to and edit that setting');
       console.log("  • Type 'b' to go back to the previous question");
       console.log('  • Type "n" or "abort" to exit without saving\n');
 
-      const reviewAns = await ask('Confirm and apply configuration? [Y/n/1-10]', 'y', { allowBack: false });
+      const reviewAns = await ask('Confirm and apply configuration? [Y/n/1-11]', 'y', { allowBack: false });
       const trimmed = reviewAns.trim().toLowerCase();
 
       if (trimmed === 'b' || trimmed === 'back') {
@@ -1399,7 +1428,7 @@ async function runWizardLoop(state) {
       } else if (trimmed === 'n' || trimmed === 'no' || trimmed === 'abort' || trimmed === 'exit') {
         console.log('\nSetup aborted by user. Exiting without modifying any files.');
         process.exit(0);
-      } else if (['1', '2', '3', '4', '5', '6', '7', '8', '9', '10'].includes(trimmed)) {
+      } else if (['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11'].includes(trimmed)) {
         editingSingleSetting = true;
         if (trimmed === '1') currentStep = 'workspace_dir';
         else if (trimmed === '2') currentStep = 'license_choice';
@@ -1411,6 +1440,7 @@ async function runWizardLoop(state) {
         else if (trimmed === '8') currentStep = 'plugin_url';
         else if (trimmed === '9') currentStep = 'plugin_token';
         else if (trimmed === '10') currentStep = 'exploratory_mode';
+        else if (trimmed === '11') currentStep = 'auto_update_prefs';
         continue;
       } else {
         currentStep = 'DONE';

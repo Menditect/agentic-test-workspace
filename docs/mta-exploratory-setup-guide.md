@@ -38,7 +38,7 @@ The **MTA Runtime Plugin** is required for all setups. You can choose how your A
 | **Primary Environment** | Inside Mendix Studio Pro (**11.12+ only**; for Mendix `< 11.12`, use Variant 2) | External AI IDE (Cursor, VS Code, Antigravity, Claude Code) |
 | **Model Inspection** | Live native Studio Pro model context | Headless and offline via `mxcli` + local SQLite `catalog.db` |
 | **Testing Skills & Linter** | Marketplace module `MenditectMtaAgenticToolsSkills.mxmodule` with bundled `mta-linter` Studio Pro Web Extension | Project or workspace `./skills/` and `./tools/mta-lint.mjs` |
-| **Execution Plan Location** | `<MendixProjectDir>/menditect-output/execution-plans/EP_*.md` (distinct from MAIA build plans in `maia/plans/`) | `<WorkspaceDir>/menditect-output/execution-plans/EP_*.md` |
+| **Execution Plan Location** | `<MendixProjectDir>/mta/mta-output/execution-plans/EP_*.md` (distinct from MAIA build plans in `maia/plans/`) | `<WorkspaceDir>/mta/mta-output/execution-plans/EP_*.md` |
 | **Git Impact on Mendix** | Skills module & test plans committed to Mendix repository | **Zero impact** (isolated in dedicated tools workspace) |
 | **Best For** | Developers working entirely within Mendix Studio Pro 11.12+ | Developers using external AI coding IDEs or testing Mendix 9, 10, & 11 apps |
 

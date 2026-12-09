@@ -28,11 +28,9 @@ function generateIdeConfigs(workspaceDir, mcpSource, projectDir, mprPath, mtaUrl
       ? `\${workspaceFolder}/${toolsDirName}/scripts/mta-proxy.js`
       : path.join(toolsRootDir, 'scripts', 'mta-proxy.js').replace(/\\/g, '/'));
 
-  const mtaConfigEnvPath = isToolsWorkspace
-    ? '${workspaceFolder}/mta_config.json'
-    : (isParentWorkspace
-      ? '${workspaceFolder}/mta_config.json'
-      : path.join(workspaceDir, 'mta_config.json').replace(/\\/g, '/'));
+  const mtaConfigEnvPath = isToolsWorkspace || isParentWorkspace
+    ? '${workspaceFolder}/mta/mta-config/mta_config.json'
+    : path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.json').replace(/\\/g, '/');
 
   const newMcpServers = {
     "mta": {
@@ -73,7 +71,7 @@ function generateIdeConfigs(workspaceDir, mcpSource, projectDir, mprPath, mtaUrl
   });
 
   // 2. VS Code .vscode/settings.json (merge terminal env vars, excluding sensitive tokens)
-  const outputPath = "${workspaceFolder}/menditect-output";
+  const outputPath = "${workspaceFolder}/mta/mta-output";
   const envVars = {
     "MENDIX_PROJECT_PATH": projectDir || "",
     "MENDIX_MPR_FILE": mprPath || "",
@@ -180,14 +178,15 @@ function generateIdeConfigs(workspaceDir, mcpSource, projectDir, mprPath, mtaUrl
   ];
 
   const globalProxyPath = path.join(toolsRootDir, 'scripts', 'mta-proxy.js').replace(/\\/g, '/');
+  const resolvedWsCfgPath = path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.json').replace(/\\/g, '/');
   const mtaEnv = {
-    "MTA_CONFIG_PATH": path.join(workspaceDir, 'mta_config.json').replace(/\\/g, '/')
+    "MTA_CONFIG_PATH": resolvedWsCfgPath
   };
   if (mtaAuthHeader) mtaEnv["MTA_MCP_AUTH_HEADER"] = mtaAuthHeader;
 
   const effectivePluginUrl = pluginUrl || 'http://localhost:8081/plugin/mcp';
   const pluginEnv = {
-    "MTA_CONFIG_PATH": path.join(workspaceDir, 'mta_config.json').replace(/\\/g, '/'),
+    "MTA_CONFIG_PATH": resolvedWsCfgPath,
     "PLUGIN_MCP_URL": effectivePluginUrl,
     "PLUGIN_MCP_TOKEN": pluginToken || "Bearer 1"
   };
@@ -210,7 +209,7 @@ function generateIdeConfigs(workspaceDir, mcpSource, projectDir, mprPath, mtaUrl
       "command": "node",
       "args": [globalProxyPath, "studiopro"],
       "env": {
-        "MTA_CONFIG_PATH": path.join(workspaceDir, 'mta_config.json').replace(/\\/g, '/')
+        "MTA_CONFIG_PATH": resolvedWsCfgPath
       }
     };
   }

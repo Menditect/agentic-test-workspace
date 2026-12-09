@@ -63,8 +63,8 @@
         "auto_execute",
         "prompt_approval"
       ],
-      "default": "auto_execute",
-      "description": "Execution strategy for Option A in-memory exploratory unit tests on the MTA plugin (Rollback=Yes). 'auto_execute' (default) generates the plan on disk and dispatches execution in Turn 1 without halting at Checkpoint 1; 'prompt_approval' halts at Checkpoint 1 for explicit approval before dispatching."
+      "default": "prompt_approval",
+      "description": "Execution strategy for Option A in-memory exploratory unit tests on the MTA plugin (Rollback=Yes). 'prompt_approval' (default) halts at Checkpoint 1 for explicit approval before dispatching; 'auto_execute' generates the plan on disk and dispatches execution in Turn 1 without halting at Checkpoint 1."
     },
     "execution_plans_archive_dir": {
       "type": "string",
@@ -168,8 +168,7 @@
           }
         },
         "required": [
-          "name",
-          "token"
+          "name"
         ]
       }
     },
@@ -206,6 +205,45 @@
       "type": "boolean",
       "default": true,
       "description": "Enforces the mta-linter Studio Pro extension or CLI mta-lint.mjs as a strict mandatory gate for plan creation, placement staging, and smoke auditing."
+    },
+    "mta_application_key": {
+      "type": "string",
+      "description": "Resolved MTA Application Key for the connected Mendix application."
+    },
+    "mta_test_configuration_key": {
+      "type": "string",
+      "description": "Active MTA Test Configuration Key selected in Studio Pro."
+    },
+    "mta_test_configuration_name": {
+      "type": "string",
+      "description": "Display name of the active MTA Test Configuration."
+    },
+    "auto_download_and_adapt_on_push": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt-in: automatically trigger MTA revision download and adapt after a Git push."
+    },
+    "revision_guard_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Prevents writing to MTA elements whose local Studio Pro model revision is ahead of MTA."
+    },
+    "experimental_test_visualizer": {
+      "type": "boolean",
+      "default": false,
+      "description": "Enables experimental Test Canvas and local test suite authoring tools."
+    },
+    "local_runtime_start_policy": {
+      "type": "string",
+      "enum": ["prompt", "auto", "manual"],
+      "default": "prompt",
+      "description": "Controls how the extension handles starting/reloading the local Mendix runtime before local test runs."
+    },
+    "autonomous_promotion_policy": {
+      "type": "string",
+      "enum": ["local_only", "stage_on_canvas", "auto_push_mta"],
+      "default": "local_only",
+      "description": "Controls whether unattended/Task-Queue MAIA runs stop at verified Local Tests ('local_only', default), stage pending changes on MTA Test Canvas ('stage_on_canvas'), or auto-push verified tests to MTA Server ('auto_push_mta')."
     }
   },
   "required": [

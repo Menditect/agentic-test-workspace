@@ -55,8 +55,11 @@ function applySelectedConfig(cp) {
     config = normalizeConfigAliases ? normalizeConfigAliases(rawConfig) : rawConfig;
 
     // If config points to a workspace_dir with its own mta_config.json, merge it and prefer that path
-    if (config.workspace_dir && fs.existsSync(path.join(config.workspace_dir, 'mta_config.json'))) {
-      const wsConfigPath = path.resolve(config.workspace_dir, 'mta_config.json');
+    const wsSubConfig = config.workspace_dir ? path.join(config.workspace_dir, 'mta', 'mta-config', 'mta_config.json') : '';
+    const wsRootConfig = config.workspace_dir ? path.join(config.workspace_dir, 'mta_config.json') : '';
+    const foundWsCfg = (wsSubConfig && fs.existsSync(wsSubConfig)) ? wsSubConfig : ((wsRootConfig && fs.existsSync(wsRootConfig)) ? wsRootConfig : '');
+    if (foundWsCfg) {
+      const wsConfigPath = path.resolve(foundWsCfg);
       if (wsConfigPath !== activeConfigPath) {
         try {
           const wsCfg = JSON.parse(fs.readFileSync(wsConfigPath, 'utf8'));
@@ -68,9 +71,13 @@ function applySelectedConfig(cp) {
       }
     }
 
+    const cfgDir = path.dirname(activeConfigPath);
+    const inferredWsDir = path.basename(cfgDir).toLowerCase() === 'mta-config' && path.basename(path.dirname(cfgDir)).toLowerCase() === 'mta'
+      ? path.resolve(cfgDir, '..', '..')
+      : cfgDir;
     activeWorkspaceDir = config.workspace_dir
       ? path.resolve(config.workspace_dir)
-      : path.dirname(activeConfigPath);
+      : inferredWsDir;
 
     activeSkillsDir = config.skills_dir
       ? path.resolve(config.skills_dir)
@@ -80,9 +87,11 @@ function applySelectedConfig(cp) {
 
     activeToolsDir = config.tools_dir
       ? path.resolve(config.tools_dir)
-      : (config.workspace_type === 'clone_root' && fs.existsSync(path.join(activeWorkspaceDir, 'tools', 'mta-lint.mjs'))
-          ? path.join(activeWorkspaceDir, 'tools')
-          : path.join(config.tools_root_dir || rootDir, 'tools'));
+      : (fs.existsSync(path.join(activeWorkspaceDir, 'mta', 'mta-tools', 'mta-lint.mjs'))
+          ? path.join(activeWorkspaceDir, 'mta', 'mta-tools')
+          : (config.workspace_type === 'clone_root' && fs.existsSync(path.join(activeWorkspaceDir, 'tools', 'mta-lint.mjs'))
+              ? path.join(activeWorkspaceDir, 'tools')
+              : path.join(config.tools_root_dir || rootDir, 'tools')));
 
     // Clear any stale ambient tokens before loading the selected workspace's .env
     delete process.env.MTA_MCP_AUTH_HEADER;
@@ -174,7 +183,8 @@ function validateConfigAgainstSchema(cfg) {
 }
 
 function checkSchemaContractAlignment() {
-  const wsSchemaPath = path.join(activeWorkspaceDir, 'mta_config.schema.json');
+  const wsSubSchemaPath = path.join(activeWorkspaceDir, 'mta', 'mta-config', 'mta_config.schema.json');
+  const wsSchemaPath = fs.existsSync(wsSubSchemaPath) ? wsSubSchemaPath : path.join(activeWorkspaceDir, 'mta_config.schema.json');
   const localSchemaPath = fs.existsSync(wsSchemaPath) ? wsSchemaPath : path.join(rootDir, 'mta_config.schema.json');
   if (!fs.existsSync(localSchemaPath)) return true;
   let localSchema;
@@ -220,7 +230,7 @@ function checkSkillsPresence() {
     const mxmodulePath = path.join(mendixDir, 'modules', 'MenditectMtaAgenticToolsSkills.mxmodule');
     const moduleSkillsDir = path.join(mendixDir, 'skillssource', '_modules', 'menditectmtaagentictoolsskills');
     const skillsSourceAgents = path.join(mendixDir, 'skillssource', 'AGENTS.md');
-    const plansDir = config.execution_plans_dir || path.join(mendixDir, 'menditect-output', 'execution-plans');
+    const plansDir = config.execution_plans_dir || path.join(mendixDir, 'mta', 'mta-output', 'execution-plans');
 
     const hasMxModule = fs.existsSync(mxmodulePath);
     const hasModuleSkills = fs.existsSync(moduleSkillsDir) && fs.existsSync(path.join(moduleSkillsDir, 'AGENTS.md'));

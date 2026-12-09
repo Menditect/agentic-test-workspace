@@ -24,8 +24,8 @@ This reference document defines the complete structure, properties, resolution r
   "workspace_dir": "C:\\Projecten\\mta-trial",
   "skills_dir": "C:\\Projecten\\mta-trial\\skills",
   "skills_style": "standard",
-  "mta_output_path": "C:\\Projecten\\mta-trial\\menditect-output",
-  "execution_plans_dir": "C:\\Projecten\\mta-trial\\menditect-output\\execution-plans",
+  "mta_output_path": "C:\\Projecten\\mta-trial\\mta/mta-output",
+  "execution_plans_dir": "C:\\Projecten\\mta-trial\\mta/mta-output\\execution-plans",
   "mendix_version": "11.12.011",
   "application_name": "Menditect_CarRental_Insurance",
   "mta_base_url": "https://mta-trial.mendixcloud.com",
@@ -106,7 +106,7 @@ AI agents must evaluate configuration sources in this strict order:
 ### C. Execution Plans Storage
 1. `mta_config.json` (`execution_plans_dir`)
 2. `${MTA_OUTPUT_PATH}/execution-plans/`
-3. Workspace default `./menditect-output/execution-plans/`
+3. Workspace default `./mta/mta-output/execution-plans/`
 *(Note: Plans are updated in-place (`EP_<TestCaseName>.md`). Archiving is handled natively via Git version control and MTA server persistence via `SaveExecutionPlan`).*
 
 ### D. App Instance Token Resolution (`ExecuteTest`)

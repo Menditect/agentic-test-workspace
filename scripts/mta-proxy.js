@@ -86,12 +86,17 @@ function findCandidateDirs() {
   
   // 3. Explicit MTA_CONFIG_PATH directory
   if (process.env.MTA_CONFIG_PATH) {
-    dirs.push(path.dirname(process.env.MTA_CONFIG_PATH));
+    const rawCfgDir = path.dirname(path.resolve(process.env.MTA_CONFIG_PATH));
+    const wsFromCfg = path.basename(rawCfgDir).toLowerCase() === 'mta-config' && path.basename(path.dirname(rawCfgDir)).toLowerCase() === 'mta'
+      ? path.resolve(rawCfgDir, '..', '..')
+      : rawCfgDir;
+    dirs.push(wsFromCfg);
   }
 
   // 4. If running inside an active workspace with its own mta_config.json (and not in verify mode),
   // ensure process.cwd() takes top priority over a static global MTA_CONFIG_PATH
-  const cwdConfig = path.join(process.cwd(), 'mta_config.json');
+  const cwdSubConfig = path.join(process.cwd(), 'mta', 'mta-config', 'mta_config.json');
+  const cwdConfig = fs.existsSync(cwdSubConfig) ? cwdSubConfig : path.join(process.cwd(), 'mta_config.json');
   if (process.env.MCP_VERIFY_MODE !== 'true' && fs.existsSync(cwdConfig)) {
     dirs.push(process.cwd());
   }
@@ -123,12 +128,16 @@ function refreshConfigAndEnv() {
   }
   
   config = {};
-  const cwdConfigPath = path.join(process.cwd(), 'mta_config.json');
+  const cwdSubConfigPath = path.join(process.cwd(), 'mta', 'mta-config', 'mta_config.json');
+  const cwdConfigPath = fs.existsSync(cwdSubConfigPath) ? cwdSubConfigPath : path.join(process.cwd(), 'mta_config.json');
   const preferCwdConfig = process.env.MCP_VERIFY_MODE !== 'true' && fs.existsSync(cwdConfigPath);
   const possibleConfigPaths = [
     preferCwdConfig ? cwdConfigPath : null,
     process.env.MTA_CONFIG_PATH,
-    ...([...candidateDirs].reverse().map(d => path.join(d, 'mta_config.json')))
+    ...([...candidateDirs].reverse().flatMap(d => [
+      path.join(d, 'mta', 'mta-config', 'mta_config.json'),
+      path.join(d, 'mta_config.json')
+    ]))
   ].filter(Boolean);
 
   for (const p of possibleConfigPaths) {
@@ -148,7 +157,8 @@ function refreshConfigAndEnv() {
     process.env.MTA_WORKSPACE_DIR = config.workspace_dir;
     loadEnvFile(path.join(config.workspace_dir, '.env'), true);
     loadEnvFile(path.join(config.workspace_dir, '.env.local'), true);
-    const wsConfigPath = path.join(config.workspace_dir, 'mta_config.json');
+    const wsSubConfigPath = path.join(config.workspace_dir, 'mta', 'mta-config', 'mta_config.json');
+    const wsConfigPath = fs.existsSync(wsSubConfigPath) ? wsSubConfigPath : path.join(config.workspace_dir, 'mta_config.json');
     if (fs.existsSync(wsConfigPath)) {
       try {
         const wsCfg = JSON.parse(fs.readFileSync(wsConfigPath, 'utf8'));

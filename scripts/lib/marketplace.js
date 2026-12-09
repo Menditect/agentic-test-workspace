@@ -858,7 +858,7 @@ function removePaidMarketplaceModulesAndDrivers(projectDir, mprPath, mxcliBin) {
     } catch (e) {}
   }
 
-  const trackingFile = path.join(projectDir, 'menditect-output', '.installed-modules.json');
+  const trackingFile = path.join(projectDir, 'mta', 'mta-output', '.installed-modules.json');
   if (fs.existsSync(trackingFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(trackingFile, 'utf8'));

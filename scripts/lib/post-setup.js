@@ -80,23 +80,17 @@ async function applyWorkspaceConfiguration(state, options = {}) {
 
   // 2. Switching from Direct Mendix Project -> Central Hub
   if (workspaceType === 'custom' && state.projectDir && fs.existsSync(state.projectDir) && path.resolve(state.projectDir) !== path.resolve(workspaceDir)) {
-    const mendixCfgPath = path.join(state.projectDir, 'mta_config.json');
-    const mendixOutputDir = path.join(state.projectDir, 'menditect-output');
-    const mendixMaiaDir = path.join(state.projectDir, 'maia');
-    if (fs.existsSync(mendixCfgPath) || fs.existsSync(mendixOutputDir) || fs.existsSync(mendixMaiaDir)) {
+    const mendixCfgPath = path.join(state.projectDir, 'mta', 'mta-config', 'mta_config.json');
+    const legacyMendixCfgPath = path.join(state.projectDir, 'mta_config.json');
+    const mendixOutputDir = path.join(state.projectDir, 'mta', 'mta-output');
+    if (fs.existsSync(mendixCfgPath) || fs.existsSync(legacyMendixCfgPath) || fs.existsSync(mendixOutputDir)) {
       console.log(`\n[MIGRATION] Detected an existing Direct Mendix Project setup in ${state.projectDir}.`);
       const migAns = nonInteractive ? 'y' : await ask(`Migrate execution plans to ${workspaceDir} and clean up MTA config files from the Mendix project folder? (y/n)`, 'y', { allowBack: false });
       if (migAns.toLowerCase().startsWith('y')) {
         try {
           if (fs.existsSync(mendixOutputDir)) {
             fs.cpSync(mendixOutputDir, menditectOutputDir, { recursive: true, force: false });
-            fs.rmSync(mendixOutputDir, { recursive: true, force: true });
-          }
-          if (fs.existsSync(mendixMaiaDir)) {
-            const maiaPlans = path.join(mendixMaiaDir, 'plans');
-            if (fs.existsSync(maiaPlans)) {
-              fs.cpSync(maiaPlans, plansDir, { recursive: true, force: false });
-            }
+            fs.rmSync(path.join(state.projectDir, 'mta'), { recursive: true, force: true });
           }
           const filesToClean = ['mta_config.json', 'mta_config.schema.json', '.env', 'mxcli.bat', 'mxcli', 'verify.bat', 'verify'];
           for (const f of filesToClean) {
@@ -170,6 +164,8 @@ async function applyWorkspaceConfiguration(state, options = {}) {
     mta_output_path: menditectOutputDir,
     execution_plans_dir: plansDir,
     exploratory_execution_mode: state.exploratoryMode || 'auto_execute',
+    auto_update_skills: state.autoUpdateSkills === true,
+    auto_update_mta_plugin: state.autoUpdateMtaPlugin === true,
     mendix_version: state.detectedVersion || '',
     application_name: state.appName,
     mta_base_url: normalizedMtaUrl,
@@ -192,12 +188,20 @@ async function applyWorkspaceConfiguration(state, options = {}) {
   }
 
   // Cloned Repository Immutability Rule
+  const targetConfigDir = path.join(workspaceDir, 'mta', 'mta-config');
+  fs.mkdirSync(targetConfigDir, { recursive: true });
   if (path.resolve(workspaceDir) !== path.resolve(toolsRootDir)) {
     try {
-      fs.writeFileSync(path.join(workspaceDir, 'mta_config.json'), JSON.stringify(config, null, 2));
+      fs.writeFileSync(path.join(targetConfigDir, 'mta_config.json'), JSON.stringify(config, null, 2));
       const schemaSource = path.join(toolsRootDir, 'mta_config.schema.json');
       if (fs.existsSync(schemaSource)) {
-        fs.copyFileSync(schemaSource, path.join(workspaceDir, 'mta_config.schema.json'));
+        fs.copyFileSync(schemaSource, path.join(targetConfigDir, 'mta_config.schema.json'));
+      }
+      for (const staleFile of ['mta_config.json', 'mta_config.schema.json']) {
+        const oldWsFile = path.join(workspaceDir, staleFile);
+        if (fs.existsSync(oldWsFile)) {
+          try { fs.unlinkSync(oldWsFile); } catch (e) {}
+        }
       }
       for (const staleFile of ['mta_config.json', '.env', '.env.local']) {
         const stalePath = path.join(toolsRootDir, staleFile);
@@ -207,11 +211,15 @@ async function applyWorkspaceConfiguration(state, options = {}) {
       }
     } catch (e) {}
     registerWorkspaceInHub(workspaceDir);
-    console.log(`\nCreated / updated mta_config.json in workspace (${workspaceDir}) (toolsRootDir kept clean)`);
+    console.log(`\nCreated / updated mta/mta-config/mta_config.json in workspace (${workspaceDir}) (toolsRootDir kept clean)`);
   } else {
-    fs.writeFileSync(path.join(toolsRootDir, 'mta_config.json'), JSON.stringify(config, null, 2));
+    fs.writeFileSync(path.join(targetConfigDir, 'mta_config.json'), JSON.stringify(config, null, 2));
+    const schemaSource = path.join(toolsRootDir, 'mta_config.schema.json');
+    if (fs.existsSync(schemaSource)) {
+      try { fs.copyFileSync(schemaSource, path.join(targetConfigDir, 'mta_config.schema.json')); } catch (e) {}
+    }
     registerWorkspaceInHub(toolsRootDir);
-    console.log('\nCreated / updated mta_config.json (secrets decoupled to .env)');
+    console.log('\nCreated / updated mta/mta-config/mta_config.json (secrets decoupled to .env)');
   }
 
   // Ensure .gitignore
@@ -321,7 +329,7 @@ MTA_APP_INSTANCE_DEFAULT="${state.defaultInstanceName}"
       const verifyScript = path.join(toolsRootDir, 'scripts', 'verify-setup.js');
       execSync(`node "${verifyScript}"`, {
         stdio: 'inherit',
-        env: { ...process.env, MTA_CONFIG_PATH: path.join(workspaceDir, 'mta_config.json') }
+        env: { ...process.env, MTA_CONFIG_PATH: path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.json') }
       });
     } catch (e) {
       console.warn(`\n${NOTICE} Verification completed with warnings or errors. You can rerun anytime via "npm run verify".`);
@@ -329,7 +337,7 @@ MTA_APP_INSTANCE_DEFAULT="${state.defaultInstanceName}"
   }
 
   // Configuration Summary & Next Steps
-  const activeCfgPath = path.join(workspaceDir, 'mta_config.json');
+  const activeCfgPath = path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.json');
   console.log('\n================================================================================');
   console.log(` Configuration File: ${activeCfgPath}`);
   console.log('--------------------------------------------------------------------------------');

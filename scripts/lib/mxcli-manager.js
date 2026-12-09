@@ -316,13 +316,13 @@ fi
 
   const verifyBatContent = `@echo off
 set SCRIPT_DIR=%~dp0
-set "MTA_CONFIG_PATH=%SCRIPT_DIR%mta_config.json"
+set "MTA_CONFIG_PATH=%SCRIPT_DIR%mta\\mta-config\\mta_config.json"
 node ${verifyBatScript} %*
 `;
 
   const verifyShContent = `#!/usr/bin/env bash
 SCRIPT_DIR="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
-export MTA_CONFIG_PATH="$SCRIPT_DIR/mta_config.json"
+export MTA_CONFIG_PATH="$SCRIPT_DIR/mta/mta-config/mta_config.json"
 node ${verifyShScript} "$@"
 `;
 

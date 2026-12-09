@@ -21,7 +21,10 @@ function loadConfig(specificPath = null) {
   if (specificPath) {
     let resolved = path.resolve(specificPath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-      if (fs.existsSync(path.join(resolved, 'mta_config.json'))) {
+      const subCfg = path.join(resolved, 'mta', 'mta-config', 'mta_config.json');
+      if (fs.existsSync(subCfg)) {
+        resolved = subCfg;
+      } else if (fs.existsSync(path.join(resolved, 'mta_config.json'))) {
         resolved = path.join(resolved, 'mta_config.json');
       }
     }
@@ -56,8 +59,11 @@ function loadConfig(specificPath = null) {
     }
   }
 
-  if (config.workspace_dir && fs.existsSync(path.join(config.workspace_dir, 'mta_config.json'))) {
-    const wsPath = path.join(config.workspace_dir, 'mta_config.json');
+  const wsSubCfg = config.workspace_dir ? path.join(config.workspace_dir, 'mta', 'mta-config', 'mta_config.json') : '';
+  const wsRootCfg = config.workspace_dir ? path.join(config.workspace_dir, 'mta_config.json') : '';
+  const wsFound = (wsSubCfg && fs.existsSync(wsSubCfg)) ? wsSubCfg : ((wsRootCfg && fs.existsSync(wsRootCfg)) ? wsRootCfg : '');
+  if (wsFound) {
+    const wsPath = wsFound;
     if (path.resolve(wsPath) !== path.resolve(rootDir, 'mta_config.json')) {
       try {
         const wsRaw = JSON.parse(fs.readFileSync(wsPath, 'utf8'));
@@ -84,7 +90,10 @@ function resolveWorkspaceConfigs(options = {}) {
     if (!candidatePath) return;
     let resolved = path.resolve(candidatePath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-      if (fs.existsSync(path.join(resolved, 'mta_config.json'))) {
+      const subCfg = path.join(resolved, 'mta', 'mta-config', 'mta_config.json');
+      if (fs.existsSync(subCfg)) {
+        resolved = subCfg;
+      } else if (fs.existsSync(path.join(resolved, 'mta_config.json'))) {
         resolved = path.join(resolved, 'mta_config.json');
       } else {
         // Maybe the directory itself is a Mendix project directory
@@ -146,14 +155,15 @@ function resolveWorkspaceConfigs(options = {}) {
 
 function saveConfig(config) {
   try {
-    if (config.workspace_dir && path.resolve(config.workspace_dir) !== path.resolve(rootDir)) {
-      fs.writeFileSync(path.join(config.workspace_dir, 'mta_config.json'), JSON.stringify(config, null, 2), 'utf8');
-      const schemaSource = path.join(rootDir, 'mta_config.schema.json');
-      if (fs.existsSync(schemaSource)) {
-        try { fs.copyFileSync(schemaSource, path.join(config.workspace_dir, 'mta_config.schema.json')); } catch (e) {}
-      }
-    } else {
-      fs.writeFileSync(path.join(rootDir, 'mta_config.json'), JSON.stringify(config, null, 2), 'utf8');
+    const targetBase = (config.workspace_dir && path.resolve(config.workspace_dir) !== path.resolve(rootDir))
+      ? config.workspace_dir
+      : rootDir;
+    const cfgDir = path.join(targetBase, 'mta', 'mta-config');
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(path.join(cfgDir, 'mta_config.json'), JSON.stringify(config, null, 2), 'utf8');
+    const schemaSource = path.join(rootDir, 'mta_config.schema.json');
+    if (fs.existsSync(schemaSource)) {
+      try { fs.copyFileSync(schemaSource, path.join(cfgDir, 'mta_config.schema.json')); } catch (e) {}
     }
   } catch (e) {}
 }
@@ -970,7 +980,7 @@ async function syncLinterTools({ rootDir: rDir, workspaceDir: wsDir, config: cfg
       fs.writeFileSync(path.join(rootToolsDir, 'mta-lint.mjs'), linterCode, 'utf8');
 
       if (shouldCopyToolsToWorkspace) {
-        const wsToolsDir = path.join(targetWsDir, 'tools');
+        const wsToolsDir = path.join(targetWsDir, 'mta', 'mta-tools');
         if (!fs.existsSync(wsToolsDir)) fs.mkdirSync(wsToolsDir, { recursive: true });
         fs.writeFileSync(path.join(wsToolsDir, 'mta-lint.mjs'), linterCode, 'utf8');
       }
@@ -979,7 +989,7 @@ async function syncLinterTools({ rootDir: rDir, workspaceDir: wsDir, config: cfg
     if (runnerCode && runnerCode.includes('spawnSync')) {
       fs.writeFileSync(path.join(rootToolsDir, 'run-linter.mjs'), runnerCode, 'utf8');
       if (shouldCopyToolsToWorkspace) {
-        const wsToolsDir = path.join(targetWsDir, 'tools');
+        const wsToolsDir = path.join(targetWsDir, 'mta', 'mta-tools');
         if (!fs.existsSync(wsToolsDir)) fs.mkdirSync(wsToolsDir, { recursive: true });
         fs.writeFileSync(path.join(wsToolsDir, 'run-linter.mjs'), runnerCode, 'utf8');
       }
@@ -1029,7 +1039,7 @@ async function syncLinterTools({ rootDir: rDir, workspaceDir: wsDir, config: cfg
         if (content && content.length > 0) {
           fs.writeFileSync(path.join(rootFixturesDir, f), content, 'utf8');
           if (shouldCopyToolsToWorkspace) {
-            const wsFixDir = path.join(targetWsDir, 'tools', 'fixtures');
+            const wsFixDir = path.join(targetWsDir, 'mta', 'mta-tools', 'fixtures');
             if (!fs.existsSync(wsFixDir)) fs.mkdirSync(wsFixDir, { recursive: true });
             fs.writeFileSync(path.join(wsFixDir, f), content, 'utf8');
           }
@@ -1060,7 +1070,7 @@ async function syncSkills(options = {}) {
 
   // Ensure execution-plans folder exists in workspace when a workspace is configured
   if (config.workspace_dir || config.mta_output_path || config.execution_plans_dir) {
-    const menditectOutputDir = config.mta_output_path || path.join(workspaceDir, 'menditect-output');
+    const menditectOutputDir = config.mta_output_path || path.join(workspaceDir, 'mta', 'mta-output');
     const plansDir = config.execution_plans_dir || path.join(menditectOutputDir, 'execution-plans');
     if (!fs.existsSync(menditectOutputDir)) fs.mkdirSync(menditectOutputDir, { recursive: true });
     if (!fs.existsSync(plansDir)) fs.mkdirSync(plansDir, { recursive: true });
@@ -1150,9 +1160,9 @@ async function syncSkills(options = {}) {
           fs.copyFileSync(upstreamSchemaCandidate, targetSchemaPath);
           console.log(`[PASS] Synchronized canonical mta_config.schema.json (v${upstreamSchema.version || 'unknown'}) from upstream skills.`);
           if (path.resolve(workspaceDir) !== path.resolve(rootDir)) {
-            const wsSchemaPath = path.join(workspaceDir, 'mta_config.schema.json');
-            if (fs.existsSync(wsSchemaPath)) {
-              fs.copyFileSync(upstreamSchemaCandidate, wsSchemaPath);
+            const wsCfgDir = path.join(workspaceDir, 'mta', 'mta-config');
+            if (fs.existsSync(wsCfgDir)) {
+              fs.copyFileSync(upstreamSchemaCandidate, path.join(wsCfgDir, 'mta_config.schema.json'));
             }
           }
         } catch (schemaErr) {

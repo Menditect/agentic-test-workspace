@@ -20,7 +20,7 @@ import process from 'node:process';
 import crypto from 'node:crypto';
 import net from 'node:net';
 
-export const LINTER_VERSION = "1.15.0";
+export const LINTER_VERSION = "1.18.0";
 const VERSION = LINTER_VERSION;
 
 // ==========================================
@@ -181,17 +181,59 @@ async function main() {
       }
       case 'artifacts':
       case 'artifact': {
-        const outputDir = args[1] && !args[1].startsWith('--') ? args[1] : 'menditect-output';
+        const outputDir = args[1] && !args[1].startsWith('--') ? args[1] : path.join('mta', 'mta-output');
         const result = lintArtifacts(outputDir);
         outputResult(result, isJson, "MTA Artifact Traceability Audit (MTA-LINT-E010)");
         process.exit(result.valid ? 0 : 1);
         break;
       }
       case 'config': {
-        const configPath = args[1] && !args[1].startsWith('--') ? args[1] : 'mta_config.json';
+        const defaultCfg = fs.existsSync(path.resolve('mta', 'mta-config', 'mta_config.json'))
+          ? path.join('mta', 'mta-config', 'mta_config.json')
+          : 'mta_config.json';
+        const configPath = args[1] && !args[1].startsWith('--') ? args[1] : defaultCfg;
         const result = lintConfig(configPath);
         outputResult(result, isJson, "MTA Configuration Validation");
         process.exit(result.valid ? 0 : 1);
+        break;
+      }
+      case 'resolve-config': {
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = await resolveConfigFromMprAndLocal({
+          mprPath: getFlagVal('--mpr'),
+          configName: getFlagVal('--config'),
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          rawSecrets: args.includes('--raw')
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'set-constants': {
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const pairs = {};
+        for (let i = 1; i < args.length; i += 1) {
+          if (args[i] === '--set' && i + 1 < args.length) {
+            const raw = args[i + 1];
+            const eq = raw.indexOf('=');
+            if (eq > 0) pairs[raw.slice(0, eq).trim()] = raw.slice(eq + 1);
+            i += 1;
+          }
+        }
+        const result = await setMendixConstantsViaMxcli({
+          mprPath: getFlagVal('--mpr'),
+          configName: getFlagVal('--config') || 'Default',
+          constants: pairs,
+          workspaceDir: getFlagVal('--dir') || process.cwd()
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
         break;
       }
       case 'self-test': {
@@ -233,6 +275,10 @@ Commands:
                                        Verify all #1..#N scenario oracles against TCEX_RS telemetry and optionally run live input-perturbation probes via MTA_plugin (PAT-126)
   artifacts [dir] [--json]             Audit execution outputs against Execution Plan artifacts (MTA-LINT-E010)
   config [path] [--json]               Validate mta_config.json structure and path integrity
+  resolve-config [--mpr <p>] [--config <name>] [--raw]
+                                       Resolve live MtaPluginModule.* constants via mxcli + mta_config.local.json
+  set-constants --mpr <p> [--config <name>] --set Key=Val
+                                       Write MtaPluginModule.* constants via mxcli (refuses if Studio Pro is running)
   self-test                            Run internal unit tests and rule compliance checks
 
 Options:
@@ -819,7 +865,10 @@ function injectLockedHash(content, hash) {
 export function resolveGateLedgerPath(filePath) {
   const absPath = path.resolve(filePath);
   const parts = absPath.split(path.sep);
-  const mtaOutIdx = parts.findIndex(p => p.toLowerCase() === 'menditect-output');
+  const mtaOutIdx = parts.findIndex(p => {
+    const low = p.toLowerCase();
+    return low === 'mta-output' || low === 'menditect-output';
+  });
   if (mtaOutIdx !== -1) {
     const outDir = parts.slice(0, mtaOutIdx + 1).join(path.sep);
     return path.join(outDir, '.mta-gate-ledger.json');
@@ -868,9 +917,13 @@ function resolveTranscriptUserTurnCount(filePath, explicitTranscriptPath = null)
   // Check if mta_state.json in workspace has conversation_id and resolve brain transcript
   if (filePath && !filePath.replace(/\\/g, '/').toLowerCase().includes('/tools/fixtures/')) {
     const absFile = path.resolve(filePath);
+    const planDir = path.dirname(absFile);
     const stateCandidates = [
-      path.join(path.dirname(absFile), 'mta_state.json'),
-      path.join(path.dirname(path.dirname(absFile)), 'mta_state.json'),
+      path.resolve(planDir, '..', '..', 'mta-config', 'mta_state.json'),
+      path.resolve(planDir, '..', 'mta', 'mta-config', 'mta_state.json'),
+      path.resolve('mta', 'mta-config', 'mta_state.json'),
+      path.join(planDir, 'mta_state.json'),
+      path.join(path.dirname(planDir), 'mta_state.json'),
       path.resolve('mta_state.json')
     ];
     for (const sc of stateCandidates) {
@@ -1302,16 +1355,19 @@ function evaluateAutoApprovedGuard(metadata, content = '', filePath = null) {
   const candidateConfigPaths = [];
   if (filePath) {
     const absFile = path.resolve(filePath);
+    const planDir = path.dirname(absFile);
     candidateConfigPaths.push(
-      path.join(path.dirname(absFile), 'mta_config.json'),
-      path.join(path.dirname(path.dirname(absFile)), 'mta_config.json')
+      path.resolve(planDir, '..', '..', 'mta-config', 'mta_config.json'),
+      path.resolve(planDir, '..', 'mta', 'mta-config', 'mta_config.json'),
+      path.join(planDir, 'mta_config.json'),
+      path.join(path.dirname(planDir), 'mta_config.json')
     );
     const normFile = absFile.replace(/\\/g, '/').toLowerCase();
     if (!normFile.includes('/tools/fixtures/')) {
-      candidateConfigPaths.push(path.resolve('mta_config.json'));
+      candidateConfigPaths.push(path.resolve('mta', 'mta-config', 'mta_config.json'), path.resolve('mta_config.json'));
     }
   } else {
-    candidateConfigPaths.push(path.resolve('mta_config.json'));
+    candidateConfigPaths.push(path.resolve('mta', 'mta-config', 'mta_config.json'), path.resolve('mta_config.json'));
   }
   for (const cfgPath of candidateConfigPaths) {
     if (fs.existsSync(cfgPath)) {
@@ -1468,7 +1524,8 @@ export function probeStudioProMcpOnline(workspaceDir = process.cwd(), timeoutMs 
   let targetUrl = process.env.STUDIOPRO_MCP_URL || 'http://localhost:7782/mcp';
   try {
     const absRoot = path.resolve(workspaceDir);
-    const cfgPath = path.join(absRoot, 'mta_config.json');
+    const mtaCfgInDir = path.join(absRoot, 'mta', 'mta-config', 'mta_config.json');
+    const cfgPath = fs.existsSync(mtaCfgInDir) ? mtaCfgInDir : path.join(absRoot, 'mta_config.json');
     if (fs.existsSync(cfgPath)) {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
       if (cfg && String(cfg.model_source || '').trim().toLowerCase() === 'mxcli') {
@@ -1511,7 +1568,8 @@ export function probeStudioProMcpOnline(workspaceDir = process.cwd(), timeoutMs 
 
 export function findActiveExecutionPlan(workspaceDir = process.cwd()) {
   const absRoot = path.resolve(workspaceDir);
-  const statePath = path.join(absRoot, 'mta_state.json');
+  const stateInDir = path.join(absRoot, 'mta', 'mta-config', 'mta_state.json');
+  const statePath = fs.existsSync(stateInDir) ? stateInDir : path.join(absRoot, 'mta_state.json');
   if (fs.existsSync(statePath)) {
     try {
       const st = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
@@ -1524,8 +1582,9 @@ export function findActiveExecutionPlan(workspaceDir = process.cwd()) {
     } catch (e) {}
   }
 
-  let plansDir = path.join(absRoot, 'menditect-output', 'execution-plans');
-  const cfgPath = path.join(absRoot, 'mta_config.json');
+  let plansDir = path.join(absRoot, 'mta', 'mta-output', 'execution-plans');
+  const cfgInDir = path.join(absRoot, 'mta', 'mta-config', 'mta_config.json');
+  const cfgPath = fs.existsSync(cfgInDir) ? cfgInDir : path.join(absRoot, 'mta_config.json');
   if (fs.existsSync(cfgPath)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
@@ -1573,7 +1632,8 @@ export function evaluateHookPayload(payload = {}, options = {}) {
   // Handler 1: SessionStart Auto-Isolation
   if (eventName === 'SessionStart' || (!rawToolName && conversationId)) {
     if (conversationId) {
-      const statePath = path.join(path.resolve(workspaceDir), 'mta_state.json');
+      const stateInDir = path.join(path.resolve(workspaceDir), 'mta', 'mta-config', 'mta_state.json');
+      const statePath = fs.existsSync(stateInDir) ? stateInDir : path.join(path.resolve(workspaceDir), 'mta_state.json');
       if (fs.existsSync(statePath)) {
         try {
           const st = JSON.parse(fs.readFileSync(statePath, 'utf-8'));
@@ -1707,7 +1767,9 @@ export function evaluateHookPayload(payload = {}, options = {}) {
   // MTA_plugin.execute-testcase -> Enforce pre-exec gate (exempt safe in-memory rollback exploratory/bug hunting)
   if (mcpServer.toLowerCase() === 'mta_plugin' || mcpTool === 'execute-testcase') {
     const callArgs = rawToolInput.Arguments || rawToolInput.arguments || {};
-    const isExploratoryRollback = callArgs.RollbackTcseAfterExecution === 'Yes';
+    const isExploratoryRollback =
+      callArgs.RollbackTcseAfterExecution === 'Yes' ||
+      callArgs.RollbackTestCaseAfterExecution === 'Yes';
     const isSafeExploratory = isExploratoryRollback && process.env.MTA_ALLOW_EXPLORATORY_EXECUTION !== 'false' && (
       process.env.MTA_ALLOW_EXPLORATORY_EXECUTION === 'true' ||
       callArgs.ApplySecurityExecutor === 'NONE' ||
@@ -2150,10 +2212,11 @@ function extractDesignDecisionsSummary(content) {
   let decisionsCount = 0;
   let decisionsNeedingSignOffCount = 0;
   for (const row of tbl.rows) {
-    const joined = row.map(c => String(c || '').trim()).join('');
+    const cells = Array.isArray(row) ? row : (Array.isArray(row?._cells) ? row._cells : Object.values(row || {}));
+    const joined = cells.map(c => String(c || '').trim()).join('');
     if (!joined) continue;
     decisionsCount++;
-    if (signOffIdx >= 0 && /\b(yes|true|required)\b/i.test(String(row[signOffIdx] || ''))) {
+    if (signOffIdx >= 0 && /\b(yes|true|required)\b/i.test(String(cells[signOffIdx] || ''))) {
       decisionsNeedingSignOffCount++;
     }
   }
@@ -2235,9 +2298,24 @@ function validateStepLedgerRules(table, metadata, addCheck) {
   let hasCreateObject = false;
   let hasInvalidCreateInputHandle = false;
 
+  let hasUseBlock = false;
+  let invalidUseBlockRefs = [];
+
   for (let idx = 0; idx < table.rows.length; idx++) {
     const row = table.rows[idx];
     const rowText = Object.values(row).join(' ');
+
+    // Reusable Building Block invocation: USE_BLOCK (<slug>@<semver>)
+    const useBlockMatch = rowText.match(/\bUSE_BLOCK\s*\(([^)]+)\)/i);
+    if (useBlockMatch) {
+      hasUseBlock = true;
+      const refToken = useBlockMatch[1].trim().replace(/[`'"]/g, '');
+      if (!/^[a-z0-9_-]+@\d+\.\d+\.\d+$/i.test(refToken)) {
+        invalidUseBlockRefs.push(`Step ${idx + 1}: USE_BLOCK reference '${refToken}' must use '<slug>@<semver>' (e.g. 'create_cust@1.0.0').`);
+      }
+      previousAction = 'USE_BLOCK';
+      continue;
+    }
 
     // Rule: PAT-06 Direct Attribute Init on CreateObject
     // Consecutive ChangeObject immediately following CreateObject on same handle is prohibited (ANTI-01)
@@ -2292,6 +2370,15 @@ function validateStepLedgerRules(table, metadata, addCheck) {
         }
       }
     }
+  }
+
+  if (hasUseBlock) {
+    addCheck(
+      "Reusable Building Block USE_BLOCK Syntax",
+      invalidUseBlockRefs.length === 0,
+      invalidUseBlockRefs.length === 0 ? null : invalidUseBlockRefs.join('; '),
+      "INVALID_USE_BLOCK_SYNTAX"
+    );
   }
 
   // Record PAT-06 check if no violation was recorded
@@ -4184,8 +4271,33 @@ export function runSmokeAudit(planPath, serverJsonPaths) {
   const sCount = serverSteps.length;
   const decommissionedNote = decommissionedServerSteps.length > 0 ? ` (${decommissionedServerSteps.length} decommissioned [TO DELETE] step(s) excluded per PAT-115)` : '';
 
-  const phase1Pass = pCount === sCount;
-  addCheck("Phase 1: Step Count Parity", phase1Pass, phase1Pass ? null : `Planned steps: ${pCount}, Active server steps: ${sCount}${decommissionedNote}`, "STEP_COUNT_MISMATCH", `Planned: ${pCount} | Active Server: ${sCount}${decommissionedNote}`);
+  // Recognize expanded Reusable Building Block steps stamped with [MTA-BB:v1|p=<slug>@<ver>#<instId>...|n=<nodeId>]
+  const plannedUseBlockRows = plannedSteps.filter(r => /\bUSE_BLOCK\s*\(/i.test(Object.values(r).join(' ')));
+  let effectiveServerLogicalCount = sCount;
+  if (plannedUseBlockRows.length > 0) {
+    const seenRootInstIds = new Set();
+    let logical = 0;
+    for (const s of serverSteps) {
+      const desc = String(s.Description || s.description || '');
+      const m = desc.match(/\[MTA-BB:v1\|p=([^|\]]+)\|n=([^\]]+)\]/i);
+      if (m) {
+        const rootSeg = m[1].split('/')[0] || '';
+        const hashIdx = rootSeg.indexOf('#');
+        const rootInstId = hashIdx >= 0 ? rootSeg.slice(hashIdx + 1) : rootSeg;
+        if (!seenRootInstIds.has(rootInstId)) {
+          seenRootInstIds.add(rootInstId);
+          logical += 1;
+        }
+      } else {
+        logical += 1;
+      }
+    }
+    effectiveServerLogicalCount = logical;
+  }
+
+  const phase1Pass = pCount === sCount || (plannedUseBlockRows.length > 0 && pCount === effectiveServerLogicalCount);
+  const bbNote = plannedUseBlockRows.length > 0 ? ` (logical w/ USE_BLOCK: ${effectiveServerLogicalCount})` : '';
+  addCheck("Phase 1: Step Count Parity", phase1Pass, phase1Pass ? null : `Planned steps: ${pCount}, Active server steps: ${sCount}${bbNote}${decommissionedNote}`, "STEP_COUNT_MISMATCH", `Planned: ${pCount} | Active Server: ${sCount}${bbNote}${decommissionedNote}`);
 
   // PAT-07 Server OactRetrieveOption Check (when field is present on server step)
   let pat07ServerErrors = [];
@@ -5250,6 +5362,9 @@ function checkFreeTierTcexDiskPolicy(planPath) {
   try {
     const planDir = path.dirname(path.resolve(planPath));
     const candidates = [
+      path.resolve(planDir, '..', '..', 'mta-config', 'mta_config.json'),
+      path.resolve(planDir, '..', 'mta', 'mta-config', 'mta_config.json'),
+      path.resolve(process.cwd(), 'mta', 'mta-config', 'mta_config.json'),
       path.resolve(planDir, '..', '..', 'mta_config.json'),
       path.resolve(planDir, '..', 'mta_config.json'),
       path.resolve(process.cwd(), 'mta_config.json')
@@ -5265,9 +5380,16 @@ function checkFreeTierTcexDiskPolicy(planPath) {
       ((Boolean(mcpEndpoint) && !isFreeHost(mcpEndpoint)) ||
         (cfg.mta_license_tier === 'paid_enterprise' && Boolean(baseUrl) && !isFreeHost(baseUrl)));
     if (hasPaidMtaMcp) return { tcexPersistenceAllowed: true, forbiddenFiles: [] };
-    const execDir = path.resolve(path.dirname(cfgPath), 'menditect-output', 'executable-tests');
+    const cfgDir = path.dirname(cfgPath);
+    const wsRoot = path.basename(cfgDir).toLowerCase() === 'mta-config' && path.basename(path.dirname(cfgDir)).toLowerCase() === 'mta'
+      ? path.resolve(cfgDir, '..', '..')
+      : cfgDir;
+    const mtaOutExec = path.resolve(wsRoot, 'mta', 'mta-output', 'executable-tests');
+    const legacyOutExec = path.resolve(wsRoot, 'menditect-output', 'executable-tests');
+    const execDir = fs.existsSync(mtaOutExec) ? mtaOutExec : legacyOutExec;
+    const relPrefix = execDir === mtaOutExec ? 'mta/mta-output/executable-tests' : 'menditect-output/executable-tests';
     const forbiddenFiles = fs.existsSync(execDir)
-      ? fs.readdirSync(execDir).filter(f => /^TCEX_.*\.json$/i.test(f)).map(f => `menditect-output/executable-tests/${f}`)
+      ? fs.readdirSync(execDir).filter(f => /^TCEX_.*\.json$/i.test(f)).map(f => `${relPrefix}/${f}`)
       : [];
     return { tcexPersistenceAllowed: false, forbiddenFiles };
   } catch {
@@ -5781,7 +5903,7 @@ export function lintConfig(configPath) {
 // ==========================================
 // Artifact Traceability Linter (MTA-LINT-E010, PAT-43, ANTI-46)
 // ==========================================
-export function lintArtifacts(outputDir = 'menditect-output', options = {}) {
+export function lintArtifacts(outputDir = path.join('mta', 'mta-output'), options = {}) {
   const checks = [];
   const errors = [];
 
@@ -7281,6 +7403,58 @@ category: "Backend"
         Boolean(procProbeSkip.skipped && feProbeSkip.skipped && isExemptFromLivePerturbationProbes(multiCaseBackendPlan) && isExemptFromLivePerturbationProbes(frontendExemptPlan)),
         `Expected skipped probes for Frontend & Backend Process plans, got proc=${JSON.stringify(procProbeSkip)}, fe=${JSON.stringify(feProbeSkip)}`
       );
+
+      // Reusable Building Blocks: USE_BLOCK syntax + [MTA-BB:v1|...] smoke audit parity
+      const bbLedgerChecks = [];
+      validateStepLedgerRules(
+        {
+          headers: ["#", "Step Action & Target", "Input Handle", "Output Handle", "Parameters, Bindings & Initial Values", "Embedded Assertions", "Execution Settings"],
+          rows: [
+            { "#": "1", "Step Action & Target": "USE_BLOCK (create_cust@1.0.0)", "Input Handle": "-", "Output Handle": "out_cust", "Parameters, Bindings & Initial Values": "Name = 'Acme'", "Embedded Assertions": "-", "Execution Settings": "None / Stop" },
+            { "#": "2", "Step Action & Target": "CallMicroflow (Sales.ACT_Check)", "Input Handle": "out_cust", "Output Handle": "res", "Parameters, Bindings & Initial Values": "Customer = out_cust", "Embedded Assertions": "Assert Return Value == true", "Execution Settings": "None / Stop" }
+          ]
+        },
+        { category: "Backend" },
+        (name, pass, reason, code) => bbLedgerChecks.push({ name, pass, reason, code })
+      );
+      const bbCheckOk = bbLedgerChecks.find(c => c.name === "Reusable Building Block USE_BLOCK Syntax");
+      const bbBadChecks = [];
+      validateStepLedgerRules(
+        { headers: ["#", "Step Action & Target"], rows: [{ "#": "1", "Step Action & Target": "USE_BLOCK (invalid ref without version)" }] },
+        { category: "Backend" },
+        (name, pass, reason, code) => bbBadChecks.push({ name, pass, reason, code })
+      );
+      const bbCheckBad = bbBadChecks.find(c => c.name === "Reusable Building Block USE_BLOCK Syntax");
+      addCheck(
+        "Reusable Building Blocks: USE_BLOCK (<slug>@<semver>) validated cleanly in Section 3",
+        Boolean(bbCheckOk?.pass === true && bbCheckBad?.pass === false && bbCheckBad?.code === "INVALID_USE_BLOCK_SYNTAX"),
+        `Unexpected USE_BLOCK validation: ok=${JSON.stringify(bbCheckOk)} bad=${JSON.stringify(bbCheckBad)}`
+      );
+
+      // Phase 3: mxcli describe settings parser + ALTER SETTINGS CONSTANT builder
+      const sampleMxcliSettings = [
+        "Configuration 'Default' (httpPort: 8080):",
+        "  MtaPluginModule.ApplicationInstanceToken = 'tok-1234-5678'",
+        "  MtaPluginModule.MTAConnectionUrl = 'https://mta.example.com'",
+        "  MtaPluginModule.EnableMcpServer = 'True'",
+        "  MtaPluginModule.McpServerAccessToken = '<private>'"
+      ].join("\n");
+      const parsedCfg = parseMxcliDescribeSettingsOutput(sampleMxcliSettings, "Default");
+      const alterSql = buildMxcliAlterConstantsScript("Default", {
+        "MtaPluginModule.EnableMcpServer": "True",
+        "MtaPluginModule.ApplicationInstanceToken": "tok-abc"
+      });
+      addCheck(
+        "mxcli Constant Resolver: parses shared MtaPluginModule.* constants & runtime port and builds ALTER SETTINGS CONSTANT script",
+        Boolean(
+          parsedCfg.runtimePort === 8080 &&
+            parsedCfg.constants["MtaPluginModule.ApplicationInstanceToken"] === "tok-1234-5678" &&
+            parsedCfg.constants["MtaPluginModule.MTAConnectionUrl"] === "https://mta.example.com" &&
+            !parsedCfg.constants["MtaPluginModule.McpServerAccessToken"] &&
+            alterSql.includes("ALTER SETTINGS CONSTANT 'MtaPluginModule.EnableMcpServer' VALUE 'True' IN CONFIGURATION 'Default';")
+        ),
+        `Unexpected mxcli resolver result: parsed=${JSON.stringify(parsedCfg)} sql=${alterSql}`
+      );
     }
   }
 
@@ -7292,6 +7466,151 @@ category: "Backend"
     checks,
     errors
   };
+}
+
+// ==========================================
+// mxcli Mendix Constant Resolver & Safe Writer
+// ==========================================
+
+export function parseMxcliDescribeSettingsOutput(rawText, preferredConfigName = '') {
+  const text = String(rawText || '');
+  const lines = text.split(/\r?\n/);
+  let currentCfg = 'Default';
+  const configs = {};
+  for (const line of lines) {
+    const cfgMatch = line.match(/Configuration\s+['"]([^'"]+)['"]/i);
+    if (cfgMatch) {
+      currentCfg = cfgMatch[1].trim();
+      if (!configs[currentCfg]) configs[currentCfg] = { name: currentCfg, runtimePort: 8080, constants: {} };
+    }
+    if (!configs[currentCfg]) configs[currentCfg] = { name: currentCfg, runtimePort: 8080, constants: {} };
+    const portMatch = line.match(/(?:httpPort|runtimePortNumber|port)\s*[:=]\s*(\d{2,5})/i);
+    if (portMatch) configs[currentCfg].runtimePort = Number(portMatch[1]);
+    const constMatch = line.match(/(MtaPluginModule\.[A-Za-z0-9_]+)\s*[:=]\s*['"]?([^'"\r\n]+?)['"]?\s*$/);
+    if (constMatch) {
+      const val = constMatch[2].trim();
+      if (val && !/^<private>$/i.test(val) && !/^\[private\]$/i.test(val)) {
+        configs[currentCfg].constants[constMatch[1]] = val;
+      }
+    }
+  }
+  const names = Object.keys(configs);
+  const chosenName = (preferredConfigName && configs[preferredConfigName])
+    ? preferredConfigName
+    : (configs.Default ? 'Default' : (names[0] || 'Default'));
+  const chosen = configs[chosenName] || { name: chosenName, runtimePort: 8080, constants: {} };
+  return { configurationName: chosen.name, runtimePort: chosen.runtimePort, constants: chosen.constants, configurations: configs };
+}
+
+export function buildMxcliAlterConstantsScript(configName, constantsMap) {
+  const safeCfg = String(configName || 'Default').replace(/'/g, "''");
+  const lines = [];
+  for (const [k, v] of Object.entries(constantsMap || {})) {
+    const cleanKey = String(k || '').trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$/.test(cleanKey)) continue;
+    const safeVal = String(v ?? '').replace(/'/g, "''");
+    lines.push(`ALTER SETTINGS CONSTANT '${cleanKey}' VALUE '${safeVal}' IN CONFIGURATION '${safeCfg}';`);
+  }
+  return lines.join('\n');
+}
+
+function readJsonFileSafeSync(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return {};
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')) || {};
+  } catch {
+    return {};
+  }
+}
+
+function resolveMxcliBinarySync(workspaceDir) {
+  const winBat = path.join(workspaceDir, 'mxcli.bat');
+  if (process.platform === 'win32' && fs.existsSync(winBat)) return winBat;
+  const unixSh = path.join(workspaceDir, 'mxcli');
+  if (fs.existsSync(unixSh)) return unixSh;
+  return 'mxcli';
+}
+
+function discoverSingleMprInDirSync(workspaceDir) {
+  try {
+    const entries = fs.readdirSync(workspaceDir);
+    const mprs = entries.filter(e => e.toLowerCase().endsWith('.mpr'));
+    return mprs.length === 1 ? path.join(workspaceDir, mprs[0]) : '';
+  } catch {
+    return '';
+  }
+}
+
+async function isStudioProRunningAsync() {
+  try {
+    const { execFileSync } = await import('node:child_process');
+    if (process.platform === 'win32') {
+      const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq studiopro.exe', '/NH'], { encoding: 'utf8', timeout: 5000 });
+      return /studiopro\.exe/i.test(out);
+    }
+    const out = execFileSync('pgrep', ['-i', 'studiopro'], { encoding: 'utf8', timeout: 5000 });
+    return Boolean(out.trim());
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveConfigFromMprAndLocal({ mprPath = '', configName = '', workspaceDir = process.cwd(), rawSecrets = false } = {}) {
+  const cfgDirBase = path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.json');
+  const cfgDirLocal = path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.local.json');
+  const baseCfg = readJsonFileSafeSync(fs.existsSync(cfgDirBase) ? cfgDirBase : path.join(workspaceDir, 'mta_config.json'));
+  const localCfg = readJsonFileSafeSync(fs.existsSync(cfgDirLocal) ? cfgDirLocal : path.join(workspaceDir, 'mta_config.local.json'));
+  const effectiveMpr = mprPath || baseCfg.mendix_mpr_path || discoverSingleMprInDirSync(workspaceDir);
+  let mxcliData = { configurationName: configName || 'Default', runtimePort: 8080, constants: {} };
+  let mxcliWarning = null;
+  if (effectiveMpr && fs.existsSync(effectiveMpr)) {
+    try {
+      const { execFileSync } = await import('node:child_process');
+      const bin = resolveMxcliBinarySync(workspaceDir);
+      const out = execFileSync(bin, ['-p', effectiveMpr, '-c', 'describe settings;'], { encoding: 'utf8', timeout: 15000, shell: process.platform === 'win32' });
+      mxcliData = parseMxcliDescribeSettingsOutput(out, configName || baseCfg.default_app_instance || 'Default');
+    } catch (err) {
+      mxcliWarning = `mxcli describe settings fallback: ${err.message}`;
+    }
+  } else {
+    mxcliWarning = 'No .mpr file found; resolved from mta_config.json + mta_config.local.json only.';
+  }
+  const c = mxcliData.constants || {};
+  const pluginToken = localCfg.plugin_mcp_token || process.env.PLUGIN_MCP_TOKEN || c['MtaPluginModule.McpServerAccessToken'] || baseCfg.plugin_mcp_token || '';
+  const merged = {
+    ...baseCfg,
+    ...localCfg,
+    mendix_mpr_path: effectiveMpr || baseCfg.mendix_mpr_path || '',
+    default_app_instance: mxcliData.configurationName,
+    default_app_instance_token: c['MtaPluginModule.ApplicationInstanceToken'] || localCfg.default_app_instance_token || baseCfg.default_app_instance_token || '',
+    mta_connection_url: c['MtaPluginModule.MTAConnectionUrl'] || baseCfg.mta_connection_url || '',
+    plugin_mcp_url: localCfg.plugin_mcp_url || baseCfg.plugin_mcp_url || `http://localhost:${mxcliData.runtimePort}/plugin/mcp`,
+    plugin_mcp_token: rawSecrets ? pluginToken : (pluginToken ? '<redacted:use --raw>' : ''),
+    autonomous_promotion_policy: baseCfg.autonomous_promotion_policy || 'local_only'
+  };
+  return { ok: true, source: mxcliWarning ? 'config_files_fallback' : 'mpr_mxcli_plus_local', warning: mxcliWarning, config: merged };
+}
+
+export async function setMendixConstantsViaMxcli({ mprPath = '', configName = 'Default', constants = {}, workspaceDir = process.cwd() } = {}) {
+  if (await isStudioProRunningAsync()) {
+    return { ok: false, code: 'STUDIO_PRO_RUNNING', error: 'Refused to write constants via mxcli while Studio Pro (studiopro.exe) is running (Studio Pro in-memory cache would overwrite .mpr changes on save). Close Studio Pro first or use the Studio Pro Extension Setup tab.' };
+  }
+  const cfgDirBase = path.join(workspaceDir, 'mta', 'mta-config', 'mta_config.json');
+  const baseCfg = readJsonFileSafeSync(fs.existsSync(cfgDirBase) ? cfgDirBase : path.join(workspaceDir, 'mta_config.json'));
+  const effectiveMpr = mprPath || baseCfg.mendix_mpr_path || discoverSingleMprInDirSync(workspaceDir);
+  if (!effectiveMpr || !fs.existsSync(effectiveMpr)) {
+    return { ok: false, error: 'Missing valid .mpr path. Pass --mpr <path/to/app.mpr>.' };
+  }
+  const script = buildMxcliAlterConstantsScript(configName, constants);
+  if (!script) return { ok: false, error: 'No valid Module.Constant=Value pairs provided via --set.' };
+  try {
+    const { execFileSync } = await import('node:child_process');
+    const bin = resolveMxcliBinarySync(workspaceDir);
+    execFileSync(bin, ['-p', effectiveMpr, '-c', script], { encoding: 'utf8', timeout: 20000, shell: process.platform === 'win32' });
+    return { ok: true, mpr_path: effectiveMpr, configuration: configName, updated_constants: Object.keys(constants) };
+  } catch (err) {
+    return { ok: false, error: `mxcli set-constants failed: ${err.message}` };
+  }
 }
 
 // Run main if called directly

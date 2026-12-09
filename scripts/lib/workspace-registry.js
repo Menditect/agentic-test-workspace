@@ -132,7 +132,10 @@ function registerWorkspaceInHub(workspaceDir) {
       resolvedWs,
       ...registry.workspaces.filter(w => {
         try {
-          return path.resolve(w) !== resolvedWs && fs.existsSync(path.join(w, 'mta_config.json'));
+          return path.resolve(w) !== resolvedWs && (
+            fs.existsSync(path.join(w, 'mta', 'mta-config', 'mta_config.json')) ||
+            fs.existsSync(path.join(w, 'mta_config.json'))
+          );
         } catch (e) {
           return false;
         }
@@ -145,13 +148,20 @@ function registerWorkspaceInHub(workspaceDir) {
 function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
   const rawCandidates = [];
 
+  const pushDirConfigs = (dir) => {
+    rawCandidates.push(
+      path.join(dir, 'mta', 'mta-config', 'mta_config.json'),
+      path.join(dir, 'mta_config.json')
+    );
+  };
+
   // 1. Explicit CLI argument (folder or mta_config.json path)
   if (explicitArgPath) {
     const resolvedArg = path.resolve(explicitArgPath);
     if (resolvedArg.endsWith('.json')) {
       rawCandidates.push(resolvedArg);
     } else {
-      rawCandidates.push(path.join(resolvedArg, 'mta_config.json'));
+      pushDirConfigs(resolvedArg);
     }
   }
 
@@ -162,7 +172,7 @@ function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
 
   // 3. Current working directory (if running inside an external workspace)
   if (path.resolve(process.cwd()) !== path.resolve(toolsRootDir)) {
-    rawCandidates.push(path.join(process.cwd(), 'mta_config.json'));
+    pushDirConfigs(process.cwd());
   }
 
   // 4. Central Tools Hub registry (.mxcli/workspaces.json)
@@ -170,11 +180,11 @@ function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
     try {
       const reg = JSON.parse(fs.readFileSync(hubRegistryPath, 'utf8'));
       if (reg.active_workspace_dir) {
-        rawCandidates.push(path.join(reg.active_workspace_dir, 'mta_config.json'));
+        pushDirConfigs(reg.active_workspace_dir);
       }
       if (Array.isArray(reg.workspaces)) {
         for (const ws of reg.workspaces) {
-          rawCandidates.push(path.join(ws, 'mta_config.json'));
+          pushDirConfigs(ws);
         }
       }
     } catch (e) {}
@@ -202,7 +212,7 @@ function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
 
   // 6. Parent directory (Option 2 Standalone Subfolder)
   const parentDir = path.resolve(toolsRootDir, '..');
-  rawCandidates.push(path.join(parentDir, 'mta_config.json'));
+  pushDirConfigs(parentDir);
 
   // 7. Sibling workspace directories in parentDir (Option 1 Central Tools Hub siblings)
   try {
@@ -211,7 +221,9 @@ function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
     const siblingConfigs = [];
     for (const entry of entries) {
       if (entry.isDirectory() && !entry.name.startsWith('.') && !excludedFolders.has(entry.name.toLowerCase())) {
-        const candidateCfg = path.join(parentDir, entry.name, 'mta_config.json');
+        const subCfg = path.join(parentDir, entry.name, 'mta', 'mta-config', 'mta_config.json');
+        const rootCfg = path.join(parentDir, entry.name, 'mta_config.json');
+        const candidateCfg = fs.existsSync(subCfg) ? subCfg : rootCfg;
         if (fs.existsSync(candidateCfg)) {
           try {
             const stat = fs.statSync(candidateCfg);
@@ -226,8 +238,8 @@ function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
     }
   } catch (e) {}
 
-  // 8. Fallback: toolsRootDir/mta_config.json (only if valid)
-  rawCandidates.push(path.join(toolsRootDir, 'mta_config.json'));
+  // 8. Fallback: toolsRootDir config (only if valid)
+  pushDirConfigs(toolsRootDir);
 
   // Deduplicate and validate that workspace_dir exists
   const validPaths = [];
@@ -246,7 +258,8 @@ function discoverWorkspaceConfigCandidates(explicitArgPath = null) {
       if (parsed.workspace_dir) {
         const resolvedWsDir = path.resolve(parsed.workspace_dir);
         if (!fs.existsSync(resolvedWsDir)) continue;
-        const targetWsConfig = path.join(resolvedWsDir, 'mta_config.json');
+        const subWsCfg = path.join(resolvedWsDir, 'mta', 'mta-config', 'mta_config.json');
+        const targetWsConfig = fs.existsSync(subWsCfg) ? subWsCfg : path.join(resolvedWsDir, 'mta_config.json');
         if (path.resolve(path.dirname(resolved)) === path.resolve(toolsRootDir) && resolvedWsDir !== path.resolve(toolsRootDir)) {
           if (fs.existsSync(targetWsConfig)) {
             const targetKey = process.platform === 'win32' ? targetWsConfig.toLowerCase() : targetWsConfig;
@@ -359,7 +372,7 @@ function parseInstanceSelection(input, instances) {
 }
 
 function ensureExecutionPlanFolders(targetDir, workspaceType = 'custom') {
-  const menditectOutputDir = path.join(targetDir, 'menditect-output');
+  const menditectOutputDir = path.join(targetDir, 'mta', 'mta-output');
   const plansDir = path.join(menditectOutputDir, 'execution-plans');
   if (!fs.existsSync(menditectOutputDir)) fs.mkdirSync(menditectOutputDir, { recursive: true });
   if (!fs.existsSync(plansDir)) fs.mkdirSync(plansDir, { recursive: true });

@@ -138,7 +138,8 @@ function createInitialWizardState() {
  */
 function hydrateStateFromWorkspaceDir(dir, st, options = {}) {
   if (!dir || !fs.existsSync(dir)) return false;
-  const cfgPath = path.join(dir, 'mta_config.json');
+  const subCfgPath = path.join(dir, 'mta', 'mta-config', 'mta_config.json');
+  const cfgPath = fs.existsSync(subCfgPath) ? subCfgPath : path.join(dir, 'mta_config.json');
   loadEnvFile(path.join(dir, '.env.local'), true);
   loadEnvFile(path.join(dir, '.env'), true);
   if (fs.existsSync(cfgPath)) {
@@ -162,6 +163,8 @@ function hydrateStateFromWorkspaceDir(dir, st, options = {}) {
       if (!st.mtaUrl && loaded.mta_base_url) st.mtaUrl = loaded.mta_base_url;
       if (!st.pluginUrl && loaded.plugin_mcp_url) st.pluginUrl = loaded.plugin_mcp_url;
       if (loaded.exploratory_execution_mode) st.exploratoryMode = loaded.exploratory_execution_mode;
+      if (typeof loaded.auto_update_skills === 'boolean') st.autoUpdateSkills = loaded.auto_update_skills;
+      if (typeof loaded.auto_update_mta_plugin === 'boolean') st.autoUpdateMtaPlugin = loaded.auto_update_mta_plugin;
       st.workspaceType = 'custom';
       st.workspaceChoice = '1';
       if (loaded.mta_license_tier) {
@@ -191,7 +194,10 @@ function listExistingWorkspaces() {
 
   for (const cfgPath of candidateInitConfigs) {
     if (fs.existsSync(cfgPath)) {
-      const dir = path.dirname(path.resolve(cfgPath));
+      const rawDir = path.dirname(path.resolve(cfgPath));
+      const dir = path.basename(rawDir).toLowerCase() === 'mta-config' && path.basename(path.dirname(rawDir)).toLowerCase() === 'mta'
+        ? path.resolve(rawDir, '..', '..')
+        : rawDir;
       if (!seenDirs.has(dir) && dir !== path.resolve(toolsRootDir)) {
         seenDirs.add(dir);
         let appName = path.basename(dir);

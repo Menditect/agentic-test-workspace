@@ -2,6 +2,9 @@
 .env
 .env.local
 mta_config.json
+mta/mta-config/mta_config.json
+mta/mta-config/mta_config.local.json
+mta/mta-config/mta_state.json
 
 # Downloaded Binaries and Upstream content
 bin/mxcli*
@@ -29,7 +32,7 @@ lint-config.yaml
 .cline/
 .cursor/tutor
 .cursor/state.json
-menditect-output/.mta-gate-ledger.json
+mta/mta-output/.mta-gate-ledger.json
 **/.mta-gate-ledger.json
 
 # Caches & Logs
