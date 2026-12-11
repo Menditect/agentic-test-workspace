@@ -1435,7 +1435,7 @@ export function verifyPreExecGate(filePath) {
     };
   }
 
-  const allowedStatuses = ['AUTO_APPROVED', 'APPROVED', 'BUILT_AND_VERIFIED'];
+  const allowedStatuses = ['AUTO_APPROVED', 'APPROVED', 'VERIFIED', 'BUILT_AND_VERIFIED'];
   const statusOk = allowedStatuses.includes(metadata.status);
   addCheck(
     "Execution Approval Status (PAT-43, ANTI-46)",
@@ -1964,7 +1964,92 @@ export function lintPluginPayload(payload = {}, options = {}) {
 // ==========================================
 // Execution Plan Linter Engine (mta-lint plan)
 // ==========================================
-export function lintExecutionPlan(filePath) {
+function extractEntityPersistabilityMap(content, options = {}) {
+  const map = new Map();
+  const provided = options && typeof options.entityPersistability === 'object' ? options.entityPersistability : null;
+  if (provided) {
+    for (const [k, v] of Object.entries(provided)) {
+      if (typeof v === 'boolean') map.set(String(k).trim().toLowerCase(), v);
+    }
+  }
+  const npeMatches = String(content || '').matchAll(/[`*_]*([A-Za-z_][\w.]*)[`*_]*\s*\(\s*(?:Non[\s-]*Persist(?:ent|able)|NPE)\s*\)/gi);
+  for (const m of npeMatches) {
+    const qn = m[1].trim().toLowerCase();
+    map.set(qn, false);
+    const shortName = qn.split('.').pop();
+    if (shortName) map.set(shortName, false);
+  }
+  const peMatches = String(content || '').matchAll(/[`*_]*([A-Za-z_][\w.]*)[`*_]*\s*\(\s*(?:Persist(?:ent|able)|PE)\s*\)/gi);
+  for (const m of peMatches) {
+    const qn = m[1].trim().toLowerCase();
+    if (!map.has(qn)) map.set(qn, true);
+    const shortName = qn.split('.').pop();
+    if (shortName && !map.has(shortName)) map.set(shortName, true);
+  }
+  return map;
+}
+
+function isKnownNonPersistableEntity(rawName, entityPersistMap) {
+  if (!rawName || !entityPersistMap || entityPersistMap.size === 0) return false;
+  const clean = String(rawName).replace(/[`*]/g, '').trim().toLowerCase();
+  if (entityPersistMap.get(clean) === false) return true;
+  const shortName = clean.split('.').pop();
+  return Boolean(shortName && entityPersistMap.get(shortName) === false);
+}
+
+function validateEntityPersistabilityRules(stepLedgerTable, metadata, entityPersistMap, addCheck) {
+  if (!stepLedgerTable || !entityPersistMap || entityPersistMap.size === 0) return;
+  const dbRetrieveErrors = [];
+  const createdNpesInCase1 = [];
+  let hasCase1Persist = false;
+  let createdPeCount = 0;
+  let createdNpeCount = 0;
+
+  for (let idx = 0; idx < stepLedgerTable.rows.length; idx++) {
+    const row = stepLedgerTable.rows[idx];
+    const rowText = Object.values(row).join(' ');
+    const actionKey = Object.keys(row).find(k => k.toLowerCase().includes('action'));
+    const targetKey = Object.keys(row).find(k => /^(?:target|entity|element)/i.test(k.trim()));
+    const caseKey = Object.keys(row).find(k => /case|container/i.test(k));
+    const inKey = Object.keys(row).find(k => /^(?:input\s*handle|in\s*handle|in)$/i.test(k.trim()));
+    const actionVal = String(actionKey ? row[actionKey] : rowText).replace(/[`*]/g, '');
+    const targetVal = String(targetKey ? row[targetKey] : '').replace(/[`*]/g, '').trim();
+    const caseVal = String(caseKey ? row[caseKey] : '').trim();
+    const inHandle = String(inKey ? row[inKey] : '').replace(/[`\s]/g, '');
+    const qMatch = (targetVal || actionVal).match(/([A-Za-z_]\w*\.[A-Za-z_]\w*)/);
+    const entityName = qMatch ? qMatch[1] : targetVal;
+    const isNpe = isKnownNonPersistableEntity(entityName, entityPersistMap);
+
+    if (/Create(?:Object|Objects)?/i.test(actionVal) && entityName) {
+      if (isNpe) {
+        createdNpeCount++;
+        if (/Case\s*1\b/i.test(caseVal)) createdNpesInCase1.push(entityName);
+      } else {
+        createdPeCount++;
+      }
+    }
+    if (/\bPersist\b/i.test(actionVal) && /Case\s*1\b/i.test(caseVal)) hasCase1Persist = true;
+
+    if (/Retrieve(?:Object|Objects)?/i.test(actionVal) && isNpe) {
+      const usesMemoryOrAssoc = /(?:Teststep|from\s+Teststep|from\s+step|From_memory_database|Association|By\s+Association)/i.test(rowText) ||
+        (inHandle && inHandle !== '-' && inHandle.toLowerCase() !== 'none');
+      if (!usesMemoryOrAssoc) {
+        dbRetrieveErrors.push(`Step ${idx + 1}: RetrieveObjects on Non-Persistent Entity '${entityName}' cannot use From_database (ANTI-85). Use 'Retrieve from Teststep' (From_memory_database) or 'By Association'.`);
+      }
+    }
+  }
+
+  if (dbRetrieveErrors.length > 0) {
+    addCheck("PAT-128 & ANTI-85: Non-Persistent Entity Retrieve Guard", false, dbRetrieveErrors.join(' '), "NPE_DB_RETRIEVE_FORBIDDEN");
+  }
+  if (metadata && metadata.test_intent === 'data_seeding' && createdNpeCount > 0 && createdPeCount === 0) {
+    addCheck("PAT-128 & ANTI-85: Data Seeding Requires Persistent Entities", false, "data_seeding plan only creates Non-Persistent Entities (NPEs), which cannot be persisted to the database (ANTI-85).", "NPE_PERSIST_OR_SEED_FORBIDDEN");
+  } else if (hasCase1Persist && createdNpesInCase1.length > 0) {
+    addCheck("PAT-128 & ANTI-85: No Cross-Case NPE Seeding", false, `Case 1 creates Non-Persistent Entity (${createdNpesInCase1.join(', ')}) with Persist; NPEs do not survive across test case transactions (ANTI-85).`, "NPE_PERSIST_OR_SEED_FORBIDDEN");
+  }
+}
+
+export function lintExecutionPlan(filePath, options = {}) {
   if (!fs.existsSync(filePath)) {
     return {
       valid: false,
@@ -2071,11 +2156,11 @@ export function lintExecutionPlan(filePath) {
       } else {
         addCheck("AUTO_APPROVED Scope Guard (PAT-43, ANTI-46, ANTI-56)", true);
       }
-    } else if (metadata.status && !['DRAFT', 'REJECTED'].includes(metadata.status)) {
+    } else if (metadata.status && !['DRAFT', 'REJECTED', 'VERIFIED'].includes(metadata.status)) {
       addCheck(
         "Plan Status Valid Value",
         false,
-        `Invalid status '${metadata.status}'. Must be DRAFT, APPROVED, REJECTED, AUTO_APPROVED, or BUILT_AND_VERIFIED.`,
+        `Invalid status '${metadata.status}'. Must be DRAFT, APPROVED, VERIFIED, REJECTED, AUTO_APPROVED, or BUILT_AND_VERIFIED.`,
         "INVALID_PLAN_STATUS"
       );
     }
@@ -2167,8 +2252,13 @@ export function lintExecutionPlan(filePath) {
   // 3e-3. Frontend Dynamic Scalar Value Piping Mandate (PAT-32)
   validateFrontendPiping(content, stepLedgerTable, metadata, addCheck);
 
-  // 3e-4. Frontend Runtime Transactional Teardown Mandate (PAT-92, ANTI-43)
-  validateFrontendTeardown(content, stepLedgerTable, metadata, tables, addCheck);
+  const entityPersistMap = extractEntityPersistabilityMap(content, options);
+
+  // 3e-4. Frontend Runtime Transactional Teardown Mandate (PAT-92, ANTI-43, PAT-128 NPE exemption)
+  validateFrontendTeardown(content, stepLedgerTable, metadata, tables, addCheck, entityPersistMap);
+
+  // 3e-5. Persistent vs. Non-Persistent Entity Lifecycle Rules (PAT-128, ANTI-85)
+  validateEntityPersistabilityRules(stepLedgerTable, metadata, entityPersistMap, addCheck);
 
   // 3f. Intent Classification & Ground Truth Traceability (PAT-121, ANTI-68..ANTI-72)
   validateIntentAndGroundTruth(metadata, content, stepLedgerTable, variationMatrixTable, addCheck);
@@ -3137,7 +3227,7 @@ function validateFrontendPiping(content, stepLedgerTable, metadata, addCheck) {
  * Scans target page/widget inventory for form submit actions that create un-seeded entities,
  * and verifies Case 3 includes a Retrieve + DeleteObject for those entities.
  */
-function validateFrontendTeardown(content, stepLedgerTable, metadata, tables, addCheck) {
+function validateFrontendTeardown(content, stepLedgerTable, metadata, tables, addCheck, entityPersistMap = null) {
   const isFrontend = metadata && metadata.category === 'Frontend';
   if (!stepLedgerTable || !isFrontend) return;
 
@@ -3268,6 +3358,17 @@ function validateFrontendTeardown(content, stepLedgerTable, metadata, tables, ad
         }
       }
     }
+  }
+
+  if (isKnownNonPersistableEntity(candidateEntity, entityPersistMap)) {
+    addCheck(
+      "PAT-92: Frontend Runtime Transactional Teardown Check",
+      true,
+      null,
+      null,
+      `Runtime-created entity '${candidateEntity}' is Non-Persistent (NPE) and exempt from Case 3 DB teardown (PAT-128)`
+    );
+    return;
   }
 
   if (case3HasRetrieve && case3HasDelete) {
@@ -3550,11 +3651,16 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
     const paramCol = Object.keys(row).find(k => k.toLowerCase().includes('parameter') || k.toLowerCase().includes('binding') || k.toLowerCase().includes('initial'));
     const paramText = paramCol ? (row[paramCol] || '') : '';
 
+    const targetColKey = Object.keys(row).find(k => /^(?:target|entity|element)/i.test(k.trim()));
+    const targetColVal = targetColKey ? String(row[targetColKey] || '').replace(/[`*_]/g, '').trim() : '';
+
     if (isCreate) {
-      const entMatch = cleanActionVal.match(/Create(?:Object|Objects)?\s*\(\s*(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)\s*\)/i) ||
-                        cleanActionVal.match(/Create(?:Object|Objects)?\s+([A-Z][a-zA-Z0-9_]*)/i) ||
+      const targetDotMatch = targetColVal.match(/(?:([A-Za-z][a-zA-Z0-9_]*)\.)?([A-Za-z][a-zA-Z0-9_]*)/);
+      const entMatch = targetDotMatch ||
+                        cleanActionVal.match(/Create(?:Object|Objects)?\s*\(\s*(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)\s*\)/i) ||
+                        cleanActionVal.match(/Create(?:Object|Objects)?\s+(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)/i) ||
                         cleanRowText.match(/Create(?:Object|Objects)?\s*\(\s*(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)\s*\)/i) ||
-                        cleanRowText.match(/Create(?:Object|Objects)?\s+([A-Z][a-zA-Z0-9_]*)/i);
+                        cleanRowText.match(/Create(?:Object|Objects)?\s+(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)/i);
       const entName = entMatch ? (entMatch[2] || entMatch[1]).replace(/(?:Handle|Obj|Object)$/i, '') : '';
       if (outHandle && outHandle !== '-' && outHandle.toLowerCase() !== 'none') {
         handleProducers.set(outHandle.toLowerCase(), {
@@ -3625,11 +3731,13 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
         hasSentinelCountAssertion = true;
       }
 
-      // Robust entity extraction from Retrieve step
-      const entMatch = cleanActionVal.match(/Retrieve(?:Object|Objects)?\s*\(\s*(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)\s*\)/i) ||
-                        cleanActionVal.match(/Retrieve(?:Object|Objects)?\s+([A-Z][a-zA-Z0-9_]*)/i) ||
+      // Robust entity extraction from Retrieve step (Target column first; always take Entity after Module.)
+      const retTargetDot = targetColVal.match(/(?:([A-Za-z][a-zA-Z0-9_]*)\.)?([A-Za-z][a-zA-Z0-9_]*)/);
+      const entMatch = retTargetDot ||
+                        cleanActionVal.match(/Retrieve(?:Object|Objects)?\s*\(\s*(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)\s*\)/i) ||
+                        cleanActionVal.match(/Retrieve(?:Object|Objects)?\s+(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)/i) ||
                         cleanRowText.match(/Retrieve(?:Object|Objects)?\s*\(\s*(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)\s*\)/i) ||
-                        cleanRowText.match(/Retrieve(?:Object|Objects)?\s+([A-Z][a-zA-Z0-9_]*)/i);
+                        cleanRowText.match(/Retrieve(?:Object|Objects)?\s+(?:([A-Z][a-zA-Z0-9_]*)\.)?([A-Z][a-zA-Z0-9_]*)/i);
       if (entMatch) {
         const entName = (entMatch[2] || entMatch[1]).replace(/(?:Handle|Sentinel|Obj|Object|_Sentinel)$/i, '');
         sentinelEntities.set(entName.toLowerCase(), {
@@ -4984,7 +5092,7 @@ export function extractPlanOracles(planContentOrPath) {
 
   for (const t of tables) {
     const headerStr = t.headers.join(' ').toLowerCase();
-    if (!isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || headerStr.includes('#1 ') || (headerStr.includes('variation item') && t.headers.length >= 2))) {
+    if (!isStepLedgerHeaderRow(t.headers) && (headerStr.includes('step target') || headerStr.includes('scenario #1') || headerStr.includes('#1') || headerStr.includes('parameter / assertion') || (headerStr.includes('variation item') && t.headers.length >= 2))) {
       variationMatrixTables.push(t);
     }
   }
@@ -5027,8 +5135,9 @@ export function extractPlanOracles(planContentOrPath) {
     });
     runningScenarioOffset = Math.max(runningScenarioOffset + scenarioCols.length, scenariosCount);
 
+    const targetHeader = variationMatrixTable.headers[startIdx - 1] || variationMatrixTable.headers[0];
     for (const row of variationMatrixTable.rows) {
-      const stepTarget = (row['Step Target & Action'] || row['Step Target'] || row['Variation Item / Target Step'] || row['Target'] || row[variationMatrixTable.headers[1]] || row[variationMatrixTable.headers[0]] || '').replace(/\*+/g, '').trim();
+      const stepTarget = (row['Step Target & Action'] || row['Step Target'] || row['Parameter / Assertion'] || row['Parameter'] || row['Variation Item / Target Step'] || row['Target'] || row[targetHeader] || '').replace(/\*+/g, '').trim();
       const stepMatch = stepTarget.match(/Step\s*(\d+)/i);
       const stepNum = stepMatch ? parseInt(stepMatch[1], 10) : null;
 
@@ -7455,6 +7564,100 @@ category: "Backend"
         ),
         `Unexpected mxcli resolver result: parsed=${JSON.stringify(parsedCfg)} sql=${alterSql}`
       );
+
+      // PAT-128 & ANTI-85: Persistent vs Non-Persistent Entity (NPE) rules
+      const npeTmpDir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMP || '.', 'mta-npe-'));
+      try {
+        const writeTmpPlan = (name, md) => {
+          const p = path.join(npeTmpDir, name);
+          fs.writeFileSync(p, md, 'utf8');
+          return p;
+        };
+        const validNpePath = writeTmpPlan('EP_ValidNpe.md', [
+          '# Execution Plan: ValidNpe',
+          '```yaml',
+          'plan_id: "ValidNpe-v1"',
+          'target: "Sales.SUB_FilterOrders"',
+          'category: "Backend"',
+          'test_intent: "regression"',
+          'status: "DRAFT"',
+          '```',
+          '## 1. Purpose & Scope',
+          '## 2. Component Under Test',
+          '* **Entities Involved:** `Sales.NP_Filter` (Non-Persistent)',
+          '## 3. Step Skeleton',
+          '| Step | Action | Target | Inputs / Bindings | Output | Assertions |',
+          '| --- | --- | --- | --- | --- | --- |',
+          '| 1 | CreateObject | Sales.NP_Filter | SentinelKey = \'VAL\' | FilterObj | Assert Object Count Equals 1 |',
+          '| 2 | RetrieveObjects (Retrieve from Teststep Step 1, Head) | Sales.NP_Filter | Filter: SentinelKey == <var> | FilterRet | Assert Object Count Equals <var> |',
+          '| 3 | MicroflowCall | Sales.SUB_FilterOrders | Filter = Step 2 | Res | Assert Return Value Equals <var> |',
+          '## 4. Variation Matrix',
+          '| Parameter / Assertion | Scenario #1 | Scenario #2 |',
+          '| --- | --- | --- |',
+          '| Step 2: Filter NP_Filter.SentinelKey | \'VAL\' | \'NONE\' |',
+          '| Step 2: Assert Object Count | 1 | 0 |',
+          '| Step 3: Assert Return Value | 5 | 0 |'
+        ].join('\n'));
+        const validNpeRes = lintExecutionPlan(validNpePath);
+        addCheck(
+          "PAT-128: Valid NPE plan with Retrieve from Teststep passes without ANTI-85 errors",
+          !validNpeRes.errors.some(e => e.code === 'NPE_DB_RETRIEVE_FORBIDDEN' || e.code === 'NPE_PERSIST_OR_SEED_FORBIDDEN'),
+          `Unexpected NPE error on valid NPE plan: ${JSON.stringify(validNpeRes.errors)}`
+        );
+
+        const badDbRetrievePath = writeTmpPlan('EP_BadNpeDb.md', [
+          '---',
+          'plan_id: "BadNpeDb-v1"',
+          'target: "Sales.SUB_FilterOrders"',
+          'category: "Backend"',
+          'status: "DRAFT"',
+          '---',
+          '## 2. Component Under Test',
+          '* **Entities Involved:** `Sales.NP_Filter` (Non-Persistent)',
+          '## 3. Master Step Ledger',
+          '| Step | Action | Target | Inputs / Bindings | Output | Assertions |',
+          '| --- | --- | --- | --- | --- | --- |',
+          '| 1 | RetrieveObjects | Sales.NP_Filter | Filter: Code == \'A\' | FilterRet | Assert Object Count Equals 1 |',
+          '## 4. Data Variation Matrix',
+          '| Parameter / Assertion | Scenario #1 |',
+          '| --- | --- |',
+          '| Step 1: Assert Object Count | 1 |'
+        ].join('\n'));
+        const badDbRes = lintExecutionPlan(badDbRetrievePath);
+        addCheck(
+          "ANTI-85: NPE RetrieveObjects from Database caught (NPE_DB_RETRIEVE_FORBIDDEN)",
+          badDbRes.errors.some(e => e.code === 'NPE_DB_RETRIEVE_FORBIDDEN'),
+          `Expected NPE_DB_RETRIEVE_FORBIDDEN, got: ${JSON.stringify(badDbRes.errors)}`
+        );
+
+        const badSeedPath = writeTmpPlan('EP_BadNpeSeed.md', [
+          '---',
+          'plan_id: "BadNpeSeed-v1"',
+          'target: "Sales.NP_Filter"',
+          'category: "Backend"',
+          'test_intent: "data_seeding"',
+          'status: "DRAFT"',
+          '---',
+          '## 2. Component Under Test',
+          '* **Entities Involved:** `Sales.NP_Filter` (Non-Persistent)',
+          '## 3. Master Step Ledger',
+          '| Step | Action | Target | Inputs / Bindings | Output | Assertions |',
+          '| --- | --- | --- | --- | --- | --- |',
+          '| 1 | CreateObject | Sales.NP_Filter | Code = \'A\' | FilterObj | Assert Object Count Equals 1 |',
+          '## 4. Data Variation Matrix',
+          '| Parameter / Assertion | Scenario #1 |',
+          '| --- | --- |',
+          '| Step 1: NP_Filter.Code | \'A\' |'
+        ].join('\n'));
+        const badSeedRes = lintExecutionPlan(badSeedPath);
+        addCheck(
+          "ANTI-85: data_seeding targeting NPE caught (NPE_PERSIST_OR_SEED_FORBIDDEN)",
+          badSeedRes.errors.some(e => e.code === 'NPE_PERSIST_OR_SEED_FORBIDDEN'),
+          `Expected NPE_PERSIST_OR_SEED_FORBIDDEN, got: ${JSON.stringify(badSeedRes.errors)}`
+        );
+      } finally {
+        try { fs.rmSync(npeTmpDir, { recursive: true, force: true }); } catch {}
+      }
     }
   }
 
