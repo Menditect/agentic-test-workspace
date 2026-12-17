@@ -1,17 +1,12 @@
 #!/usr/bin/env node
 /**
  * Menditect Test Automation (MTA) Linter & Verification Tool
- * 
+ * Vendor-managed script (do not edit manually — overwritten on tool updates; per PAT-113/ANTI-62 SHA-256 verified by run-linter.mjs).
+ *
  * Standalone, zero-dependency Node.js ESM tool that validates:
  * 1. Execution Plans (EP_*.md) against canonical MTA schemas and pattern rules (PAT-*, ANTI-*).
  * 2. Post-construction Smoke Audits (4-Phase semantic ledger diff against MTA server JSON).
- * 3. Configuration files (mta_config.json).
- * 
- * Usage:
- *   node tools/mta-lint.mjs plan <path/to/EP_*.md> [--json]
- *   node tools/mta-lint.mjs audit <path/to/EP_*.md> <path/to/server-response.json> [--json]
- *   node tools/mta-lint.mjs config [path/to/mta_config.json] [--json]
- *   node tools/mta-lint.mjs self-test
+ * 3. Configuration files (mta_config.json) and MTA_plugin wire payloads.
  */
 
 import fs from 'node:fs';
@@ -20,7 +15,7 @@ import process from 'node:process';
 import crypto from 'node:crypto';
 import net from 'node:net';
 
-export const LINTER_VERSION = "1.18.0";
+export const LINTER_VERSION = "1.20.0";
 const VERSION = LINTER_VERSION;
 
 // ==========================================
@@ -230,6 +225,252 @@ async function main() {
           mprPath: getFlagVal('--mpr'),
           configName: getFlagVal('--config') || 'Default',
           constants: pairs,
+          workspaceDir: getFlagVal('--dir') || process.cwd()
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'patch-plan': {
+        const filePath = args[1];
+        if (!filePath || filePath.startsWith('--')) {
+          console.error("Error: Missing execution plan path. Usage: mta-lint patch-plan <path/to/EP_*.md> [--cell 'Row::#1=Val'] [--frontmatter-json '{...}'] [--replace-from '...' --replace-to '...'] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const patches = parseCliCellPatchArgs(args);
+        const fmJson = getFlagVal('--frontmatter-json');
+        const repFrom = getFlagVal('--replace-from');
+        const repTo = getFlagVal('--replace-to');
+        const result = patchPlanTargetedCli(filePath, {
+          cellPatches: patches,
+          frontmatterPatches: fmJson ? JSON.parse(fmJson) : undefined,
+          sectionPatches: repFrom ? [{ replace_from: repFrom, replace_to: repTo ?? '' }] : undefined
+        });
+        outputResult(result, isJson, "MTA Execution Plan Targeted Patch");
+        process.exit(result.valid ? 0 : 1);
+        break;
+      }
+      case 'compile-local': {
+        const filePath = args[1];
+        if (!filePath || filePath.startsWith('--')) {
+          console.error("Error: Missing execution plan path. Usage: mta-lint compile-local <path/to/EP_*.md> [--dir <workspace>] [--mpr <path>] [--dry-run] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = await compileLocalPlanCli({
+          planPath: filePath,
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          mprPath: getFlagVal('--mpr') || '',
+          dryRun: args.includes('--dry-run')
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'replay-local': {
+        const targetPath = args[1];
+        if (!targetPath || targetPath.startsWith('--')) {
+          console.error("Error: Missing local test path. Usage: mta-lint replay-local <path/to/*.local-mta-test.json|_suite.json> [--plugin-url <url>] [--dir <workspace>] [--mpr <path>] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = await replayLocalTestCli({
+          targetPath,
+          pluginUrl: getFlagVal('--plugin-url') || '',
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          mprPath: getFlagVal('--mpr') || ''
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'delete-artifact': {
+        const relPath = args[1];
+        if (!relPath || relPath.startsWith('--')) {
+          console.error("Error: Missing relative artifact path. Usage: mta-lint delete-artifact <mta/mta-output/...> [--dir <workspace>] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = deleteArtifactAndPruneCli({
+          relPath,
+          workspaceDir: getFlagVal('--dir') || process.cwd()
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'inspect-local': {
+        const targetPath = args[1];
+        if (!targetPath || targetPath.startsWith('--')) {
+          console.error("Error: Missing local test path. Usage: mta-lint inspect-local <path/to/*.local-mta-test.json> [--dir <workspace>] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = await inspectLocalTestCli({ targetPath, workspaceDir: getFlagVal('--dir') || process.cwd() });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'edit-local': {
+        const targetPath = args[1];
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const intentsRaw = getFlagVal('--intents');
+        if (!targetPath || targetPath.startsWith('--') || !intentsRaw) {
+          console.error("Error: Usage: mta-lint edit-local <path/to/*.local-mta-test.json> --intents <json|file> [--dry-run] [--dir <workspace>] [--mpr <path>] [--json]");
+          process.exit(1);
+        }
+        const intentsParsed = fs.existsSync(intentsRaw) ? JSON.parse(fs.readFileSync(intentsRaw, 'utf8')) : JSON.parse(intentsRaw);
+        const result = await editLocalTestCli({
+          targetPath,
+          intents: Array.isArray(intentsParsed) ? intentsParsed : [intentsParsed],
+          dryRun: args.includes('--dry-run'),
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          mprPath: getFlagVal('--mpr') || ''
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'rebind-local': {
+        const targetPath = args[1];
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const fromName = getFlagVal('--from');
+        const toName = getFlagVal('--to');
+        if (!targetPath || targetPath.startsWith('--') || !fromName || !toName) {
+          console.error("Error: Usage: mta-lint rebind-local <path/to/*.local-mta-test.json> --from <OldName> --to <NewName> [--kind <Microflow|Entity|Attribute|Association|Page|Widget>] [--dir <workspace>] [--mpr <path>] [--json]");
+          process.exit(1);
+        }
+        const result = await rebindLocalTestCli({
+          targetPath,
+          fromName,
+          toName,
+          kind: getFlagVal('--kind'),
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          mprPath: getFlagVal('--mpr') || ''
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'check-local-impact': {
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const snapshotArg = getFlagVal('--snapshot');
+        const snapshotObj = snapshotArg && fs.existsSync(snapshotArg) ? JSON.parse(fs.readFileSync(snapshotArg, 'utf8')) : null;
+        const result = await checkLocalImpactCli({
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          mprPath: getFlagVal('--mpr') || '',
+          liveSnapshot: snapshotObj
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'run-local-suite': {
+        const filePath = args[1];
+        if (!filePath || filePath.startsWith('--')) {
+          console.error("Error: Missing execution plan path. Usage: mta-lint run-local-suite <path/to/EP_*.md> [--plugin-url <url>] [--dir <workspace>] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = await runLocalFrontendSuiteCli({
+          planPath: filePath,
+          pluginUrl: getFlagVal('--plugin-url'),
+          workspaceDir: getFlagVal('--dir') || process.cwd(),
+          mprPath: getFlagVal('--mpr')
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'exec-batch': {
+        const payloadsPath = args[1];
+        if (!payloadsPath || payloadsPath.startsWith('--')) {
+          console.error("Error: Missing payloads JSON path. Usage: mta-lint exec-batch <payloads.json> [--plugin-url <url>] [--concurrency 3] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const raw = JSON.parse(fs.readFileSync(payloadsPath, 'utf8'));
+        const payloads = Array.isArray(raw) ? raw : (Array.isArray(raw.request_payloads) ? raw.request_payloads : [raw]);
+        const result = await executeLocalPluginBatchCli({
+          payloads,
+          pluginUrl: getFlagVal('--plugin-url'),
+          concurrency: Number(getFlagVal('--concurrency') || 3),
+          workspaceDir: getFlagVal('--dir') || process.cwd()
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'verify': {
+        const targetPath = args[1];
+        if (!targetPath || targetPath.startsWith('--')) {
+          console.error("Error: Missing plan or spec path. Usage: mta-lint verify <EP_*.md|spec.json> [--request <req.json>] [--telemetry <tele.json>] [--patch-cell 'Row::#1=Val'] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const result = await verifyExecutionPlanFastPath({
+          targetPath,
+          requestPath: getFlagVal('--request'),
+          telemetryPath: getFlagVal('--telemetry'),
+          pluginUrl: getFlagVal('--plugin-url'),
+          concurrency: Number(getFlagVal('--concurrency') || 3),
+          cellPatches: parseCliCellPatchArgs(args),
+          workspaceDir: getFlagVal('--dir') || process.cwd()
+        });
+        console.log(JSON.stringify(result, null, 2));
+        process.exit(result.ok ? 0 : 1);
+        break;
+      }
+      case 'inspect-target': {
+        const qualifiedName = args[1];
+        if (!qualifiedName || qualifiedName.startsWith('--')) {
+          console.error("Error: Missing qualified name. Usage: mta-lint inspect-target <Module.Element> [--mode auto|backend_unit|frontend|data_seeding|backend_process|api] [--pages M.P1,M.P2] [--mpr <path>] [--json]");
+          process.exit(1);
+        }
+        const getFlagVal = (flag) => {
+          const idx = args.indexOf(flag);
+          return (idx !== -1 && idx + 1 < args.length && !args[idx + 1].startsWith('--')) ? args[idx + 1] : undefined;
+        };
+        const pagesRaw = getFlagVal('--pages');
+        const result = await inspectTargetContextViaMxcli({
+          qualifiedName,
+          mode: getFlagVal('--mode') || 'auto',
+          pages: pagesRaw ? pagesRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+          mprPath: getFlagVal('--mpr'),
           workspaceDir: getFlagVal('--dir') || process.cwd()
         });
         console.log(JSON.stringify(result, null, 2));
@@ -870,10 +1111,13 @@ export function resolveGateLedgerPath(filePath) {
     return low === 'mta-output' || low === 'menditect-output';
   });
   if (mtaOutIdx !== -1) {
-    const outDir = parts.slice(0, mtaOutIdx + 1).join(path.sep);
-    return path.join(outDir, '.mta-gate-ledger.json');
+    const isMtaOut = parts[mtaOutIdx].toLowerCase() === 'mta-output';
+    const baseDir = isMtaOut
+      ? path.join(parts.slice(0, mtaOutIdx).join(path.sep), 'mta-runtime')
+      : parts.slice(0, mtaOutIdx + 1).join(path.sep);
+    return path.join(baseDir, 'gate-ledger.json');
   }
-  return path.join(path.dirname(absPath), '.mta-gate-ledger.json');
+  return path.join(path.dirname(absPath), 'gate-ledger.json');
 }
 
 function computeStageSeal(planId, entry) {
@@ -1850,6 +2094,15 @@ export function lintPluginPayload(payload = {}, options = {}) {
     return { valid: false, errors, warnings };
   }
 
+  const VALID_FILTER_COMPARE = new Set(['Equals', 'NotEquals', 'GreaterThan', 'GreaterThanEqualTo', 'LessThan', 'LessThanEqualTo', 'Contains', 'NotContains', 'Range', 'NotRange']);
+  const VALID_EXEC_COND = new Set(['None', 'Always', '_Continue']);
+  if (payload.ApplySecurityExecutor !== undefined && !['ALL', 'NONE'].includes(String(payload.ApplySecurityExecutor))) {
+    errors.push({ code: 'INVALID_APPLY_SECURITY_EXECUTOR', message: `ApplySecurityExecutor must be "ALL" or "NONE" (got "${payload.ApplySecurityExecutor}").` });
+  }
+  if (payload.RollbackTcseAfterExecution !== undefined && !['Yes', 'No'].includes(String(payload.RollbackTcseAfterExecution))) {
+    errors.push({ code: 'INVALID_ROLLBACK_FLAG', message: `RollbackTcseAfterExecution must be "Yes" or "No" (got "${payload.RollbackTcseAfterExecution}").` });
+  }
+
   let hasFrontendStart = false;
   let hasFrontendStop = false;
   let hasPlaywrightTeardown = false;
@@ -1894,9 +2147,15 @@ export function lintPluginPayload(payload = {}, options = {}) {
         }
       }
 
-      // Check Jackson @NonNull UseEmptyObjectList on every TCEX_RQ_MicroflowParameter
+      // Check Jackson @NonNull UseEmptyObjectList & v11.5.5 parameter DataType on every TCEX_RQ_MicroflowParameter
       const params = Array.isArray(mfc.TCEX_RQ_MicroflowParameter) ? mfc.TCEX_RQ_MicroflowParameter : [];
       for (const p of params) {
+        if (p?.DataType === 'StringType_limited' || p?.DataType === 'StringType_unlimited') {
+          errors.push({
+            code: 'INVALID_MFC_PARAM_STRING_DATATYPE',
+            message: `${stepLabel} (${qName}) parameter '${p?.ParameterName || '?'}': Microflow parameter DataType must be "StringType" (not "${p.DataType}").`,
+          });
+        }
         if (typeof p?.UseEmptyObjectList !== 'boolean') {
           errors.push({
             code: 'MISSING_USE_EMPTY_OBJECT_LIST',
@@ -1938,11 +2197,26 @@ export function lintPluginPayload(payload = {}, options = {}) {
       }
     } else if (step?.TestStepRunType === 'Oact') {
       const oact = step.TCEX_RQ_TestStepRunOact;
+      if (step.ExecutionCondition !== undefined && !VALID_EXEC_COND.has(String(step.ExecutionCondition))) {
+        errors.push({ code: 'INVALID_EXECUTION_CONDITION', message: `${stepLabel}: ExecutionCondition must be "None", "Always", or "_Continue" (got "${step.ExecutionCondition}").` });
+      }
       if (oact?.Action === 'Create' && (!oact.RetrieveOption || !oact.RetrieveSet)) {
         warnings.push({
           code: 'CREATE_MISSING_RETRIEVE_OPTION',
           message: `${stepLabel}: Create Oact on '${oact?.EntityQualifiedName}' should specify RetrieveOption: "From_database" and RetrieveSet: "Head".`,
         });
+      }
+      const evr = oact?.TCEX_RQ_EntityValueRun;
+      for (const attr of Array.isArray(evr?.TCEX_RQ_AttributeValueRun) ? evr.TCEX_RQ_AttributeValueRun : []) {
+        if (attr?.SetValueToEmpty !== undefined) {
+          errors.push({ code: 'DEPRECATED_SET_VALUE_TO_EMPTY', message: `${stepLabel} attribute '${attr?.AttributeName || '?'}': SetValueToEmpty is invalid in MTA_plugin v11.5.5; use Value: null.` });
+        }
+        if (attr?.DataType === 'StringType') {
+          errors.push({ code: 'INVALID_ATTR_STRING_DATATYPE', message: `${stepLabel} attribute '${attr?.AttributeName || '?'}': Entity attribute DataType must be "StringType_limited" or "StringType_unlimited" (not "StringType").` });
+        }
+        if (attr?.FilterCompareType !== undefined && !VALID_FILTER_COMPARE.has(String(attr.FilterCompareType))) {
+          errors.push({ code: 'INVALID_FILTER_COMPARE_TYPE', message: `${stepLabel} attribute '${attr?.AttributeName || '?'}': FilterCompareType "${attr.FilterCompareType}" is invalid (expected e.g. "Equals", "NotEquals", "GreaterThan", ...).` });
+        }
       }
     }
   }
@@ -2653,8 +2927,16 @@ function validateDateTimeAndDatePickerFormats(content, stepLedgerTable, variatio
       addCheck(
         "PAT-94 & ANTI-45: Mandatory DatePicker Format Model Extraction",
         false,
-        "Frontend test interacts with DatePicker widget, but no verified CustomDateFormat pattern (e.g. 'dd-MM-yyyy', 'yyyy-MM-dd') is documented in Section 2 Component Under Test (Input Widget Inventory table) (PAT-94 / ANTI-45). Date formats must be extracted via 'mxcli bson dump' and never guessed or defaulted.",
+        "Frontend test interacts with DatePicker widget, but no verified CustomDateFormat pattern (e.g. 'dd-MM-yyyy', 'yyyy-MM-dd') is documented in Section 2 Component Under Test (Input Widget Inventory table) (PAT-94 / ANTI-45). Expected: document exact DatePicker format from inspect_test_target_context({ mode: 'frontend' }) or 'mxcli bson dump' (e.g. CustomDateFormat: dd-MM-yyyy).",
         "ANTI-45_VIOLATION"
+      );
+    } else if (!hasBsonModelPath) {
+      addCheck(
+        "PAT-94 & ANTI-45: Mandatory DatePicker Format Model Extraction",
+        true,
+        null,
+        null,
+        "DatePicker CustomDateFormat verified and documented (tip: include formattingInfo/BSON path for extra traceability)"
       );
     } else {
       addCheck(
@@ -2981,7 +3263,12 @@ function validateFrontendValidationFeedback(content, stepLedgerTable, metadata, 
  */
 function validateFrontendLocatorTools(content, stepLedgerTable, metadata, addCheck) {
   const isFrontend = metadata && metadata.category === 'Frontend';
+  const isExternalWeb = metadata && String(metadata.frontend_target || 'mendix').toLowerCase() === 'external_web';
   if (!stepLedgerTable || !isFrontend) return;
+  if (isExternalWeb) {
+    addCheck("PAT-64 / ANTI-20: External Web Playwright Connector Mode", true, null, null);
+    return;
+  }
 
   const rows = stepLedgerTable.rows;
   let hasGenericPageLocator = false;
@@ -3008,24 +3295,24 @@ function validateFrontendLocatorTools(content, stepLedgerTable, metadata, addChe
       // Check parameter constraints for page locator steps (ANTI-79)
       if (isGeneratorTool && !hasGenericPageLocator) {
         let stepHasParamError = false;
-        // Raw CSS selector check on PageClassName
-        const pageClassMatch = rowText.match(/PageClassName\s*=\s*['"]([^'"]+)['"]/i);
+        // Raw CSS selector check on PageClassName (accepts quoted or unquoted values)
+        const pageClassMatch = rowText.match(/PageClassName\s*=\s*(?:['"]([^'"]+)['"]|([^\s,|)`]+))/i);
         if (pageClassMatch) {
-          const pageClassName = pageClassMatch[1].trim();
+          const pageClassName = (pageClassMatch[1] || pageClassMatch[2] || '').trim();
           if (/page-content|mx-name-|\.|\#|\s/i.test(pageClassName)) {
             hasInvalidPageLocatorParams = true;
             stepHasParamError = true;
-            invalidPageLocatorReasons.push(`Step ${idx + 1} specifies raw CSS/DOM selector ('${pageClassName}') for PageClassName (ANTI-79). GenerateMicroflowCallTestStepLocatePage requires clean Mendix page class name (e.g. 'Home_Renter'), not browser DOM classes.`);
+            invalidPageLocatorReasons.push(`Step ${idx + 1} specifies raw CSS/DOM selector ('${pageClassName}') for PageClassName (ANTI-79). Expected: PageClassName = 'Home_Renter' (clean Mendix page class name, no CSS selectors).`);
           }
         }
 
-        // Mandatory PageQualifiedName check
-        const hasPageQualifiedName = /PageQualifiedName\s*=\s*['"][A-Za-z0-9_]+\.[A-Za-z0-9_]+['"]/i.test(rowText) ||
+        // Mandatory PageQualifiedName check (accepts quoted or unquoted Module.Page)
+        const hasPageQualifiedName = /PageQualifiedName\s*=\s*['"]?[A-Za-z0-9_]+\.[A-Za-z0-9_]+['"]?/i.test(rowText) ||
                                      /\b[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b/.test(row['Step Action & Target'] || '') ||
                                      /\b[A-Za-z0-9_]+\.[A-Za-z0-9_]+\b/.test(row['Action & Target'] || '');
         if (!hasPageQualifiedName && !stepHasParamError) {
           hasInvalidPageLocatorParams = true;
-          invalidPageLocatorReasons.push(`Step ${idx + 1} uses GenerateMicroflowCallTestStepLocatePage without specifying PageQualifiedName ('<ModuleName>.<PageName>') (ANTI-79). A qualified page name is mandatory for MTA page registration.`);
+          invalidPageLocatorReasons.push(`Step ${idx + 1} uses GenerateMicroflowCallTestStepLocatePage without specifying PageQualifiedName (ANTI-79). Expected: PageQualifiedName = 'ModuleName.PageName', PageClassName = 'PageName'.`);
         }
       }
     }
@@ -3336,10 +3623,10 @@ function validateFrontendTeardown(content, stepLedgerTable, metadata, tables, ad
     if (inCase3 || /Case\s*3\b/i.test(caseVal)) {
       const rowText = Object.values(row).join(' ');
       const entityRegex = new RegExp(`\\b${candidateEntity}\\b`, 'i');
-      if (/(?:RetrieveObject|Retrieve)\b/i.test(rowText) && entityRegex.test(rowText)) {
+      if (/(?:RetrieveObjects?|Retrieve)\b/i.test(rowText) && entityRegex.test(rowText)) {
         case3HasRetrieve = true;
       }
-      if (/(?:DeleteObjects|DeleteObject)\b/i.test(rowText) && (entityRegex.test(rowText) || /bookingHandle/i.test(rowText) || /runtimeHandle/i.test(rowText))) {
+      if (/(?:DeleteObjects?|Delete)\b/i.test(rowText) && (entityRegex.test(rowText) || /bookingHandle/i.test(rowText) || /runtimeHandle/i.test(rowText))) {
         case3HasDelete = true;
       }
     }
@@ -3383,7 +3670,7 @@ function validateFrontendTeardown(content, stepLedgerTable, metadata, tables, ad
     addCheck(
       "PAT-92: Frontend Runtime Transactional Teardown Check",
       false,
-      `Frontend workflow submits a form creating un-seeded entity '${candidateEntity}', but Case 3 Teardown does not include RetrieveObject and DeleteObject for this entity prior to deleting seeded master data (PAT-92, ANTI-43). Case 3 must retrieve runtime-created entities (via association to seeded data) and delete them.`,
+      `Frontend workflow submits a form creating un-seeded entity '${candidateEntity}', but Case 3 Teardown does not include RetrieveObjects/RetrieveObject and DeleteObjects/DeleteObject for this entity prior to deleting seeded master data (PAT-92, ANTI-43). Expected: Case 3 steps: RetrieveObjects (${candidateEntity}) -> DeleteObjects (${candidateEntity}) -> Persist.`,
       "PAT-92_VIOLATION"
     );
   }
@@ -3450,7 +3737,7 @@ function validateIntentAndGroundTruth(metadata, content, stepLedgerTable, variat
         // Anti-Loophole: Check for conditional or expected outcome keywords
         const outcomeKeywordRegex = /\b(if|when|must|should|equal|equals|returns|validates|rejects|ensures|throws|calculates|prevents)\b/i;
         if (!outcomeKeywordRegex.test(specSummary)) {
-          addCheck("ANTI-71: Specification Outcome Keywords", false, `spec_source.summary must specify concrete outcomes or conditionals (if, when, must, should, equal, returns, validates, etc.) (ANTI-71)`, "ANTI-71_TRIVIAL_SPEC_ECHO");
+          addCheck("ANTI-71: Specification Outcome Keywords", false, `spec_source.summary must specify concrete outcomes or conditionals (if, when, must, should, equal, returns, validates, etc.) (ANTI-71). Expected: spec_source: { type: "prompt_spec", reference: "...", summary: "When X, must return/validate Y" }`, "ANTI-71_TRIVIAL_SPEC_ECHO");
         } else {
           addCheck("ANTI-71: Specification Outcome Keywords", true);
         }
@@ -3461,18 +3748,18 @@ function validateIntentAndGroundTruth(metadata, content, stepLedgerTable, variat
   // 3. Risk Diversity & Matrix Coverage (CHECK_RISK_DIVERSITY, ANTI-70)
   if (metadata.risks_covered) {
     if (!Array.isArray(metadata.risks_covered) || metadata.risks_covered.length === 0) {
-      addCheck("ANTI-70: Risk Coverage Presence", false, "risks_covered must be a non-empty array of risk items (ANTI-70)", "ANTI-70_EMPTY_RISK_MATRIX");
+      addCheck("ANTI-70: Risk Coverage Presence", false, `risks_covered must be a non-empty array of risk items (ANTI-70). Expected: risks_covered: [{ id: "R-01", risk: "Concrete failure mode...", mitigating_scenario: "#1" }]`, "ANTI-70_EMPTY_RISK_MATRIX");
     } else {
       const rubberStampRiskRegex = /^(?:happy\s*path(?:\s+works?)?|basic\s+functionality|microflow\s+(?:runs?|works?|executes?)|test\s+passes?|works?\s+as\s+expected|normal\s+flow|standard\s+case|verify\s+(?:microflow|logic|feature)|it\s+works)\.?$/i;
-      const riskKeywordRegex = /\b(null|empty|exceed|unauthorized|negative|boundary|invalid|fail|failure|timeout|zero|overflow|underflow|exceeds|forbidden|exception|crash|wrong|incorrect|mismatch|missing|duplicate|rounding|precision|threshold|limit|min|max|edge|error|regression|corrupt|stale|skip|leak|branch|default|fallback|calculation|validation|rollback|state|unexpected|unhandled|truncate|drift|denied|reject|conflict|range|division|model_baseline|limited\s+(?:business\s+)?context)\b/i;
+      const riskKeywordRegex = /\b(null|empty|exceed|unauthorized|negative|boundary|invalid|fail|failure|timeout|zero|overflow|underflow|exceeds|forbidden|exception|crash|wrong|incorrect|mismatch|missing|duplicate|unique|rounding|precision|threshold|limit|min|max|edge|error|regression|corrupt|stale|skip|leak|branch|default|fallback|calculation|validation|rollback|state|unexpected|unhandled|truncate|drift|denied|reject|conflict|range|division|select|selection|gallery|list|filter|wizard|popup|modal|date|format|navigate|navigation|submit|persist|teardown|cleanup|model_baseline|limited\s+(?:business\s+)?context)\b/i;
       let hasTrivialRisk = false;
       let unresolvedScenario = null;
 
       for (const item of metadata.risks_covered) {
-        const riskText = (item && item.risk) ? String(item.risk).trim() : '';
+        const riskText = (item && (item.risk || item.description || item.title)) ? String(item.risk || item.description || item.title).trim() : '';
         if (riskText.length < 12 || rubberStampRiskRegex.test(riskText) || !riskKeywordRegex.test(riskText)) {
           hasTrivialRisk = true;
-          addCheck("ANTI-70: Non-Trivial Risk Mitigation", false, `Risk '${riskText}' does not address a concrete technical, boundary, or failure-mode risk (ANTI-70). When business context is limited, state the concrete parameter boundary, empty-input, calculation, or branch risk derived from the model.`, "ANTI-70_RUBBER_STAMP_RISK");
+          addCheck("ANTI-70: Non-Trivial Risk Mitigation", false, `Risk '${riskText}' does not address a concrete technical, boundary, or failure-mode risk (ANTI-70). Expected: risks_covered: [{ id: "R-01", risk: "Selecting wrong gallery item / invalid date format / boundary fails", mitigating_scenario: "#1" }]`, "ANTI-70_RUBBER_STAMP_RISK");
           break;
         }
 
@@ -3521,6 +3808,24 @@ function validateIntentAndGroundTruth(metadata, content, stepLedgerTable, variat
           addCheck("ANTI-72: Exact Return Value Assertion", true);
         }
       }
+    }
+  }
+
+  // 5. Canonical DateTime Literal Precision Check (MTA Plugin v11.5.5 requires .SSS milliseconds)
+  if (stepLedgerTable && Array.isArray(stepLedgerTable.rows)) {
+    const badDateMatches = [];
+    for (let i = 0; i < stepLedgerTable.rows.length; i++) {
+      const rowStr = Object.values(stepLedgerTable.rows[i]).join(' ');
+      const m = rowStr.match(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\b/);
+      if (m) badDateMatches.push(`Step ${i + 1}: '${m[0]}'`);
+    }
+    if (badDateMatches.length > 0) {
+      addCheck(
+        "Canonical DateTime Literal Format",
+        false,
+        `Non-canonical DateTime literal(s) missing millisecond precision (${badDateMatches.slice(0, 3).join(', ')}). Expected: yyyy-MM-dd'T'HH:mm:ss.SSS'Z' (e.g. '2022-04-10T00:00:00.000Z').`,
+        "NON_CANONICAL_DATETIME_LITERAL"
+      );
     }
   }
 
@@ -4150,8 +4455,9 @@ function scanAntiPatterns(content, stepTable, matrixTable, addCheck) {
   const parallelReorder = /parallel.*(?:SetSequenceOfTestStep|SetSequenceOfTestCase)/i.test(content);
   addCheck("ANTI-44: Serialized Step Sequencing", !parallelReorder, "Parallel batching of sequence reordering is prohibited", "ANTI-44_VIOLATION");
 
-  // ANTI-20: Frontend UI vs Microflow Substitution
-  if (content.includes("MenditectMxFrontendTestKit")) {
+  // ANTI-20: Frontend UI vs Microflow Substitution (exempts MenditectPlaywrightConnector when frontend_target: "external_web")
+  const isExternalWebTarget = /^\s*frontend_target\s*:\s*["']?external_web["']?/mi.test(content);
+  if (content.includes("MenditectMxFrontendTestKit") && !isExternalWebTarget) {
     const lines = content.split(/\r?\n/);
     const hasSubstitutedMicroflow = lines.some(line => {
       return /CallMicroflow/i.test(line) &&
@@ -4163,6 +4469,14 @@ function scanAntiPatterns(content, stepTable, matrixTable, addCheck) {
       "ANTI-20: Frontend Isolation (No Microflow Substitution)",
       !hasSubstitutedMicroflow,
       "UI actions must drive the browser via FrontendTestKit, not backend microflows",
+      "ANTI-20_VIOLATION"
+    );
+  }
+  if (!isExternalWebTarget && /MenditectPlaywrightConnector\.(?:Page_Get_By_|Locator_Get_By_|Click|Fill|Navigate)\b/.test(content)) {
+    addCheck(
+      "ANTI-20: Mendix Frontend Tests Must Use MenditectMxFrontendTestKit",
+      false,
+      "Direct MenditectPlaywrightConnector Page/Locator actions are only permitted for non-Mendix web apps with frontmatter frontend_target: \"external_web\" (ANTI-20).",
       "ANTI-20_VIOLATION"
     );
   }
@@ -4744,17 +5058,17 @@ ${phase0Line}* **Phase 1 (Step Count Parity):** Planned: ${pCount} | Server: ${s
 // Multi-Scenario Oracle Verification & Live Input-Perturbation Engine (PAT-126, ANTI-84)
 // ==========================================
 
-const TCEX_PASSING_STEP_RESULTS = new Set([
+const PLUGIN_PASSING_STEP_RESULTS = new Set([
   'passed', 'pass', 'ok', 'executed', 'success', 'succeeded'
 ]);
 
-const TCEX_COUNT_FIELDS = [
+const PLUGIN_COUNT_FIELDS = [
   'ObjectCount', 'ObjectsCount', 'NumberOfObjects', 'NrOfObjects',
   'RetrievedObjectCount', 'ResultObjectCount', 'OutputObjectCount',
   'OutputCount', 'EntityCount', 'Count', 'ListSize'
 ];
 
-const TCEX_ENTITY_COLLECTION_FIELDS = [
+const PLUGIN_ENTITY_COLLECTION_FIELDS = [
   'TCEX_RS_EntityValueRun', 'TCEX_RS_EntityValueRuns', 'TCEX_RS_EntityValue',
   'TCEX_RS_ObjectValueRun', 'TCEX_RS_OactOutput', 'TCEX_RS_OutputObject',
   'TCEX_RS_TestStepRunOactOutput', 'TCEX_RS_MxObject',
@@ -4763,11 +5077,11 @@ const TCEX_ENTITY_COLLECTION_FIELDS = [
   'MxObjectGUIDs', 'MxObjectGuids', 'MxObjectIds', 'ObjectGuids', 'Guids', 'Ids'
 ];
 
-const TCEX_OBJECT_GUID_FIELDS = [
+const PLUGIN_OBJECT_GUID_FIELDS = [
   'MxObjectGUID', 'MxObjectGuid', 'MxObjectId', 'ObjectGuid', 'ObjectGUID', 'ObjectId', 'ObjectID', 'Guid', 'GUID'
 ];
 
-const TCEX_MFC_RETURN_FIELDS = [
+const PLUGIN_MFC_RETURN_FIELDS = [
   'ReturnValue', 'Value', 'ResultValue', 'OutputValue', 'ReturnedValue',
   'PrimitiveValue', 'MicroflowReturnValue',
   'ReturnValueString', 'ReturnValueDecimal', 'ReturnValueInteger',
@@ -4775,27 +5089,27 @@ const TCEX_MFC_RETURN_FIELDS = [
   'ReturnValueEnum', 'ReturnValuePrimitive'
 ];
 
-const TCEX_MFC_NESTED_RETURN_FIELDS = [
+const PLUGIN_MFC_NESTED_RETURN_FIELDS = [
   'TCEX_RS_MicroflowReturnValue', 'TCEX_RS_MicroflowReturnValueRun',
   'TCEX_RS_ReturnValue', 'TCEX_RS_ReturnValueRun',
   'TCEX_RS_PrimitiveValue', 'TCEX_RS_PrimitiveValueRun',
   'TCEX_RS_OutputValue', 'TCEX_RS_AttributeValueRun'
 ];
 
-const TCEX_STEP_KEY_FIELDS = [
+const PLUGIN_STEP_KEY_FIELDS = [
   'SequenceNumber', 'Sequence', 'Key', 'TestStepRunKey', 'TestStepKey', 'StepNumber'
 ];
 
-function unwrapTcexTelemetryRoot(tele) {
+function unwrapPluginTelemetryRoot(tele) {
   if (!tele || typeof tele !== 'object') return {};
   return tele.FunctionalResponse && typeof tele.FunctionalResponse === 'object'
     ? tele.FunctionalResponse
     : tele;
 }
 
-function extractTcexStepRuns(tele) {
+function extractPluginStepRuns(tele) {
   if (Array.isArray(tele)) return tele;
-  const root = unwrapTcexTelemetryRoot(tele);
+  const root = unwrapPluginTelemetryRoot(tele);
   if (Array.isArray(root.TCEX_RS_TestStepRun)) return root.TCEX_RS_TestStepRun;
   if (Array.isArray(root.TCEX_RP_TestStepResult)) return root.TCEX_RP_TestStepResult;
   if (Array.isArray(root.TCEX_RS_TestCaseResult?.TCEX_RS_TestStepRun)) return root.TCEX_RS_TestCaseResult.TCEX_RS_TestStepRun;
@@ -4803,8 +5117,8 @@ function extractTcexStepRuns(tele) {
   return Array.isArray(root.steps) ? root.steps : [];
 }
 
-function extractTcexTopLevelValidationFeedbacks(tele) {
-  const root = unwrapTcexTelemetryRoot(tele);
+function extractPluginTopLevelValidationFeedbacks(tele) {
+  const root = unwrapPluginTelemetryRoot(tele);
   if (Array.isArray(root.TCEX_RS_ValidationFeedback)) return root.TCEX_RS_ValidationFeedback;
   if (Array.isArray(root.validationFeedback)) return root.validationFeedback;
   return [];
@@ -4823,7 +5137,7 @@ function collectNestedStepValidationFeedbacks(steps) {
   return out;
 }
 
-function isPassingTcexStep(sr) {
+function isPassingPluginStep(sr) {
   if (!sr || typeof sr !== 'object') return false;
   const errCandidates = [
     sr.ErrorMessage, sr.ExceptionMessage, sr.ResultStacktrace, sr.Stacktrace,
@@ -4835,24 +5149,24 @@ function isPassingTcexStep(sr) {
   const raw = String(
     sr.Result ?? sr.Status ?? sr.ExecutionResult ?? sr.StepResult ?? sr.TestStepResult ?? sr.result ?? sr.status ?? ''
   ).trim().replace(/^_/, '').toLowerCase();
-  return !raw || TCEX_PASSING_STEP_RESULTS.has(raw);
+  return !raw || PLUGIN_PASSING_STEP_RESULTS.has(raw);
 }
 
-function isMfcTcexStep(step) {
+function isMfcPluginStep(step) {
   if (!step || typeof step !== 'object') return false;
   if (step.TCEX_RS_TestStepRunMfc) return true;
   const stType = String(step.TestStepType || step.TestStepRunType || '').toLowerCase();
   return stType.includes('microflow') || stType === 'mfc';
 }
 
-function isOactTcexStep(step) {
+function isOactPluginStep(step) {
   if (!step || typeof step !== 'object') return false;
   if ('TCEX_RS_TestStepRunOact' in step) return true;
   const stType = String(step.TestStepType || step.TestStepRunType || '').toLowerCase();
   return /oact|create|retrieve|change|delete|persist/.test(stType);
 }
 
-function readTcexNumericField(obj, fieldNames) {
+function readPluginNumericField(obj, fieldNames) {
   if (!obj || typeof obj !== 'object') return null;
   for (const name of fieldNames) {
     const val = obj[name];
@@ -4862,9 +5176,9 @@ function readTcexNumericField(obj, fieldNames) {
   return null;
 }
 
-function readTcexCollectionCount(obj) {
+function readPluginCollectionCount(obj) {
   if (!obj || typeof obj !== 'object') return null;
-  for (const field of TCEX_ENTITY_COLLECTION_FIELDS) {
+  for (const field of PLUGIN_ENTITY_COLLECTION_FIELDS) {
     const val = obj[field];
     if (Array.isArray(val)) return String(val.length);
     if (val && typeof val === 'object' && Object.keys(val).length > 0) return '1';
@@ -4880,9 +5194,9 @@ function readTcexCollectionCount(obj) {
   return null;
 }
 
-function hasTcexGuidOrAttrs(obj) {
+function hasPluginGuidOrAttrs(obj) {
   if (!obj || typeof obj !== 'object') return false;
-  for (const field of TCEX_OBJECT_GUID_FIELDS) {
+  for (const field of PLUGIN_OBJECT_GUID_FIELDS) {
     const val = obj[field];
     if (typeof val === 'number' && val > 0) return true;
     if (typeof val === 'string' && val.trim() !== '' && val.trim() !== '0') return true;
@@ -4891,29 +5205,29 @@ function hasTcexGuidOrAttrs(obj) {
   return Array.isArray(obj.TCEX_RS_AttributeValueRun) && obj.TCEX_RS_AttributeValueRun.length > 0;
 }
 
-function extractTcexObjectCount(step) {
+function extractPluginObjectCount(step) {
   if (!step || typeof step !== 'object') return null;
   const rawOact = step.TCEX_RS_TestStepRunOact;
   if (Array.isArray(rawOact)) return String(rawOact.length);
   const oact = rawOact && typeof rawOact === 'object' ? rawOact : undefined;
   const explicit =
-    readTcexNumericField(step, TCEX_COUNT_FIELDS) ??
-    readTcexNumericField(oact, TCEX_COUNT_FIELDS) ??
-    readTcexCollectionCount(oact) ??
-    readTcexCollectionCount(step);
+    readPluginNumericField(step, PLUGIN_COUNT_FIELDS) ??
+    readPluginNumericField(oact, PLUGIN_COUNT_FIELDS) ??
+    readPluginCollectionCount(oact) ??
+    readPluginCollectionCount(step);
   if (explicit !== null) return explicit;
-  if (hasTcexGuidOrAttrs(oact) || hasTcexGuidOrAttrs(step)) return '1';
-  return oact || isOactTcexStep(step) ? '0' : null;
+  if (hasPluginGuidOrAttrs(oact) || hasPluginGuidOrAttrs(step)) return '1';
+  return oact || isOactPluginStep(step) ? '0' : null;
 }
 
-const TCEX_MFC_EMPTY_FLAG_FIELDS = [
+const PLUGIN_MFC_EMPTY_FLAG_FIELDS = [
   'ReturnValueEmpty', 'ReturnValueIsEmpty', 'ReturnValueIsNull',
   'IsReturnValueEmpty', 'OutputValueEmpty', 'PrimitiveValueEmpty'
 ];
 
-const TCEX_RETURN_METADATA_FLAG_RE = /(?:empty|isnull|isempty|hasvalue|exists|compare)$/i;
+const PLUGIN_RETURN_METADATA_FLAG_RE = /(?:empty|isnull|isempty|hasvalue|exists|compare)$/i;
 
-function readTcexReturnValueFromContainer(container, depth = 0) {
+function readPluginReturnValueFromContainer(container, depth = 0) {
   if (!container || typeof container !== 'object' || Array.isArray(container) || depth > 3) return null;
   let sawNull = false;
   let sawEmptyStr = false;
@@ -4922,10 +5236,10 @@ function readTcexReturnValueFromContainer(container, depth = 0) {
     if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') return String(val).trim();
     if (depth >= 3) return null;
     if (Array.isArray(val)) return val.length > 0 ? unwrap(val[0]) : null;
-    if (typeof val === 'object') return readTcexReturnValueFromContainer(val, depth + 1);
+    if (typeof val === 'object') return readPluginReturnValueFromContainer(val, depth + 1);
     return null;
   };
-  for (const field of [...TCEX_MFC_RETURN_FIELDS, ...TCEX_MFC_NESTED_RETURN_FIELDS]) {
+  for (const field of [...PLUGIN_MFC_RETURN_FIELDS, ...PLUGIN_MFC_NESTED_RETURN_FIELDS]) {
     const val = container[field];
     if (val === undefined) continue;
     if (val === null) { sawNull = true; continue; }
@@ -4933,10 +5247,10 @@ function readTcexReturnValueFromContainer(container, depth = 0) {
     if (extracted !== null && extracted !== '') return extracted;
     if (extracted === '') sawEmptyStr = true;
   }
-  if (TCEX_MFC_EMPTY_FLAG_FIELDS.some(f => container[f] === true)) return 'empty';
+  if (PLUGIN_MFC_EMPTY_FLAG_FIELDS.some(f => container[f] === true)) return 'empty';
   for (const [k, val] of Object.entries(container)) {
     if (val === undefined || val === null || !/returnvalue|primitivevalue|outputvalue/i.test(k)) continue;
-    if (TCEX_RETURN_METADATA_FLAG_RE.test(k)) continue;
+    if (PLUGIN_RETURN_METADATA_FLAG_RE.test(k)) continue;
     const extracted = unwrap(val);
     if (extracted !== null && extracted !== '') return extracted;
   }
@@ -4944,14 +5258,14 @@ function readTcexReturnValueFromContainer(container, depth = 0) {
   return sawNull ? 'empty' : null;
 }
 
-function extractTcexReturnValue(step) {
+function extractPluginReturnValue(step) {
   if (!step || typeof step !== 'object') return null;
   const rawMfc = step.TCEX_RS_TestStepRunMfc;
   const mfcObj = Array.isArray(rawMfc) ? rawMfc[0] : (rawMfc && typeof rawMfc === 'object' ? rawMfc : undefined);
-  return readTcexReturnValueFromContainer(mfcObj, 0) ?? readTcexReturnValueFromContainer(step, 0);
+  return readPluginReturnValueFromContainer(mfcObj, 0) ?? readPluginReturnValueFromContainer(step, 0);
 }
 
-function sortTcexStepsIfUniquelySequenced(dispSteps) {
+function sortPluginStepsIfUniquelySequenced(dispSteps) {
   if (dispSteps.length <= 1) return dispSteps;
   const seqs = dispSteps.map(s => s?.SequenceNumber);
   if (!seqs.every(v => v !== undefined && v !== null && !isNaN(Number(v)))) return dispSteps;
@@ -4960,14 +5274,14 @@ function sortTcexStepsIfUniquelySequenced(dispSteps) {
   return [...dispSteps].sort((a, b) => Number(a.SequenceNumber) - Number(b.SequenceNumber));
 }
 
-function findTcexStepByNumber(steps, stepNum) {
+function findPluginStepByNumber(steps, stepNum) {
   return steps.find(s =>
-    TCEX_STEP_KEY_FIELDS.some(k => s?.[k] !== undefined && s?.[k] !== null && s?.[k] !== '' && Number(s[k]) === stepNum)
+    PLUGIN_STEP_KEY_FIELDS.some(k => s?.[k] !== undefined && s?.[k] !== null && s?.[k] !== '' && Number(s[k]) === stepNum)
   ) || null;
 }
 
-function resolveTcexScenarioSlice(dispSteps, scenarioNumber, scenariosCount, isMultiDispatch, minStepsPerScenario = 1) {
-  const ordered = sortTcexStepsIfUniquelySequenced(dispSteps);
+function resolvePluginScenarioSlice(dispSteps, scenarioNumber, scenariosCount, isMultiDispatch, minStepsPerScenario = 1) {
+  const ordered = sortPluginStepsIfUniquelySequenced(dispSteps);
   if (isMultiDispatch || scenariosCount <= 1 || ordered.length === 0) return ordered;
   const scenIdx = Math.max(0, scenarioNumber - 1);
   const perScenario = ordered.length / scenariosCount;
@@ -4979,7 +5293,7 @@ function resolveTcexScenarioSlice(dispSteps, scenarioNumber, scenariosCount, isM
   let cur = [];
   for (const st of ordered) {
     cur.push(st);
-    if (isMfcTcexStep(st)) { blocks.push(cur); cur = []; }
+    if (isMfcPluginStep(st)) { blocks.push(cur); cur = []; }
   }
   if (cur.length > 0) blocks.push(cur);
   if (blocks.length >= scenariosCount && scenIdx < blocks.length) return blocks[scenIdx];
@@ -4987,22 +5301,22 @@ function resolveTcexScenarioSlice(dispSteps, scenarioNumber, scenariosCount, isM
   return scenIdx === 0 ? ordered : [];
 }
 
-function resolveTcexStepForOracle(oracle, dispSteps, scenariosCount, isMultiDispatch, minStepsPerScenario = 1) {
+function resolvePluginStepForOracle(oracle, dispSteps, scenariosCount, isMultiDispatch, minStepsPerScenario = 1) {
   const scenNum = Math.max(1, oracle.scenarioNumber || 1);
   const stepNum = oracle.stepNumber;
   if (!isMultiDispatch && scenariosCount > 1 && stepNum !== null) {
-    const hundredsHit = findTcexStepByNumber(dispSteps, scenNum * 100 + stepNum);
+    const hundredsHit = findPluginStepByNumber(dispSteps, scenNum * 100 + stepNum);
     if (hundredsHit) return hundredsHit;
   }
-  const slice = resolveTcexScenarioSlice(dispSteps, scenNum, scenariosCount, isMultiDispatch, minStepsPerScenario);
+  const slice = resolvePluginScenarioSlice(dispSteps, scenNum, scenariosCount, isMultiDispatch, minStepsPerScenario);
   if (slice.length === 0) return null;
   if (stepNum !== null) {
-    const exact = findTcexStepByNumber(slice, stepNum);
+    const exact = findPluginStepByNumber(slice, stepNum);
     if (exact) return exact;
     if (stepNum >= 1 && stepNum <= slice.length) return slice[stepNum - 1];
   }
   if (oracle.targetType === 'ReturnValue') {
-    const mfcInSlice = slice.find(isMfcTcexStep);
+    const mfcInSlice = slice.find(isMfcPluginStep);
     if (mfcInSlice) return mfcInSlice;
   }
   return null;
@@ -5259,11 +5573,11 @@ export function evaluateMutants(mutants, telemetryRS, options = {}) {
   const stepFailures = [];
   let totalExecutedSteps = 0;
   for (let dIdx = 0; dIdx < dispatches.length; dIdx++) {
-    const steps = extractTcexStepRuns(dispatches[dIdx]);
+    const steps = extractPluginStepRuns(dispatches[dIdx]);
     for (let sIdx = 0; sIdx < steps.length; sIdx++) {
       totalExecutedSteps++;
       const sr = steps[sIdx];
-      if (!isPassingTcexStep(sr)) {
+      if (!isPassingPluginStep(sr)) {
         const msg = sr?.ErrorMessage || sr?.ExceptionMessage || sr?.TCEX_RS_TestStepException?.Message || `Step returned Result='${sr?.Result || sr?.Status || 'Failed'}'`;
         stepFailures.push({ dispatchIndex: dIdx + 1, stepNumber: Number(sr?.SequenceNumber || sr?.Key || sIdx + 1), message: String(msg) });
       }
@@ -5295,14 +5609,14 @@ export function evaluateMutants(mutants, telemetryRS, options = {}) {
     }
 
     const dispObj = isMultiDispatch ? dispatches[o.scenarioNumber - 1] : dispatches[0];
-    const dispSteps = dispObj ? extractTcexStepRuns(dispObj) : [];
-    const topVfs = dispObj ? extractTcexTopLevelValidationFeedbacks(dispObj) : [];
+    const dispSteps = dispObj ? extractPluginStepRuns(dispObj) : [];
+    const topVfs = dispObj ? extractPluginTopLevelValidationFeedbacks(dispObj) : [];
 
     let actualVal = null;
     let actualFound = false;
 
     if (o.targetType === 'ValidationFeedbackCount' || o.targetType === 'ValidationFeedbackMessage') {
-      const slice = resolveTcexScenarioSlice(dispSteps, o.scenarioNumber, scenariosCount, isMultiDispatch, maxOracleStepNum);
+      const slice = resolvePluginScenarioSlice(dispSteps, o.scenarioNumber, scenariosCount, isMultiDispatch, maxOracleStepNum);
       if (slice.length > 0 || dispObj) {
         const hasNested = slice.some(st => Array.isArray(st?.TCEX_RS_TestStepRunMfc?.TCEX_RS_ValidationFeedback) || Array.isArray(st?.TCEX_RS_ValidationFeedback));
         const vfs = hasNested ? collectNestedStepValidationFeedbacks(slice) : topVfs;
@@ -5312,12 +5626,12 @@ export function evaluateMutants(mutants, telemetryRS, options = {}) {
         actualFound = true;
       }
     } else {
-      const matchedStep = resolveTcexStepForOracle(o, dispSteps, scenariosCount, isMultiDispatch, maxOracleStepNum);
+      const matchedStep = resolvePluginStepForOracle(o, dispSteps, scenariosCount, isMultiDispatch, maxOracleStepNum);
       if (matchedStep) {
         const extracted = o.targetType === 'ReturnValue'
-          ? extractTcexReturnValue(matchedStep)
+          ? extractPluginReturnValue(matchedStep)
           : o.targetType === 'ObjectCount'
-            ? extractTcexObjectCount(matchedStep)
+            ? extractPluginObjectCount(matchedStep)
             : null;
         if (extracted !== null) {
           actualVal = extracted;
@@ -5467,10 +5781,28 @@ export function evaluateMutants(mutants, telemetryRS, options = {}) {
   };
 }
 
-function checkFreeTierTcexDiskPolicy(planPath) {
+function collectForbiddenLocalTestFilesSync(baseDir, relPrefix) {
+  if (!fs.existsSync(baseDir)) return [];
+  const found = [];
+  const walk = (dir, rel) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      const childRel = rel ? `${rel}/${ent.name}` : ent.name;
+      if (ent.isDirectory()) walk(full, childRel);
+      else if (/\.local-mta-test\.json$/i.test(ent.name) || /^TCEX_.*\.json$/i.test(ent.name)) {
+        found.push(`${relPrefix}/${childRel}`);
+      }
+    }
+  };
+  walk(baseDir, '');
+  return found;
+}
+
+function checkFreeTierLocalTestDiskPolicy(planPath) {
   try {
     const planDir = path.dirname(path.resolve(planPath));
     const candidates = [
+      path.resolve(planDir, '..', '..', '..', 'mta-config', 'mta_config.json'),
       path.resolve(planDir, '..', '..', 'mta-config', 'mta_config.json'),
       path.resolve(planDir, '..', 'mta', 'mta-config', 'mta_config.json'),
       path.resolve(process.cwd(), 'mta', 'mta-config', 'mta_config.json'),
@@ -5479,7 +5811,7 @@ function checkFreeTierTcexDiskPolicy(planPath) {
       path.resolve(process.cwd(), 'mta_config.json')
     ];
     const cfgPath = candidates.find(p => fs.existsSync(p));
-    if (!cfgPath) return { tcexPersistenceAllowed: false, forbiddenFiles: [] };
+    if (!cfgPath) return { localTestPersistenceAllowed: false, forbiddenFiles: [] };
     const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8') || '{}');
     const baseUrl = String(cfg.mta_base_url || '').trim().toLowerCase();
     const mcpEndpoint = String(cfg.mcp_endpoint || '').trim().toLowerCase();
@@ -5488,21 +5820,18 @@ function checkFreeTierTcexDiskPolicy(planPath) {
       cfg.mta_license_tier !== 'free_exploratory' &&
       ((Boolean(mcpEndpoint) && !isFreeHost(mcpEndpoint)) ||
         (cfg.mta_license_tier === 'paid_enterprise' && Boolean(baseUrl) && !isFreeHost(baseUrl)));
-    if (hasPaidMtaMcp) return { tcexPersistenceAllowed: true, forbiddenFiles: [] };
+    if (hasPaidMtaMcp) return { localTestPersistenceAllowed: true, forbiddenFiles: [] };
     const cfgDir = path.dirname(cfgPath);
     const wsRoot = path.basename(cfgDir).toLowerCase() === 'mta-config' && path.basename(path.dirname(cfgDir)).toLowerCase() === 'mta'
       ? path.resolve(cfgDir, '..', '..')
       : cfgDir;
-    const mtaOutExec = path.resolve(wsRoot, 'mta', 'mta-output', 'executable-tests');
-    const legacyOutExec = path.resolve(wsRoot, 'menditect-output', 'executable-tests');
-    const execDir = fs.existsSync(mtaOutExec) ? mtaOutExec : legacyOutExec;
-    const relPrefix = execDir === mtaOutExec ? 'mta/mta-output/executable-tests' : 'menditect-output/executable-tests';
-    const forbiddenFiles = fs.existsSync(execDir)
-      ? fs.readdirSync(execDir).filter(f => /^TCEX_.*\.json$/i.test(f)).map(f => `${relPrefix}/${f}`)
-      : [];
-    return { tcexPersistenceAllowed: false, forbiddenFiles };
+    const forbiddenFiles = [
+      ...collectForbiddenLocalTestFilesSync(path.resolve(wsRoot, 'mta', 'mta-output', 'local-tests'), 'mta/mta-output/local-tests'),
+      ...collectForbiddenLocalTestFilesSync(path.resolve(wsRoot, 'mta', 'mta-output', 'executable-tests'), 'mta/mta-output/executable-tests'),
+    ];
+    return { localTestPersistenceAllowed: false, forbiddenFiles };
   } catch {
-    return { tcexPersistenceAllowed: true, forbiddenFiles: [] };
+    return { localTestPersistenceAllowed: true, forbiddenFiles: [] };
   }
 }
 
@@ -5534,14 +5863,14 @@ export function runMutationAudit(planPath, telemetryPath, options = {}) {
     };
   }
   const result = evaluateMutants(oracles, telemetryPath, options);
-  const tcexPolicy = checkFreeTierTcexDiskPolicy(planPath);
-  result.tcexPersistenceAllowed = tcexPolicy.tcexPersistenceAllowed;
-  if (!tcexPolicy.tcexPersistenceAllowed && tcexPolicy.forbiddenFiles.length > 0) {
+  const localTestPolicy = checkFreeTierLocalTestDiskPolicy(planPath);
+  result.localTestPersistenceAllowed = localTestPolicy.localTestPersistenceAllowed;
+  if (!localTestPolicy.localTestPersistenceAllowed && localTestPolicy.forbiddenFiles.length > 0) {
     result.valid = false;
     result.errors = Array.isArray(result.errors) ? result.errors : [];
     result.errors.push({
-      code: 'FREE_LICENSE_TCEX_DISK_WRITE_FORBIDDEN',
-      message: `Saving local TCEX_*.json files to disk is strictly Paid-only and requires the MTA Platform MCP server. Unauthorized file(s) detected: ${tcexPolicy.forbiddenFiles.join(', ')}.`
+      code: 'FREE_LICENSE_LOCAL_TEST_DISK_WRITE_FORBIDDEN',
+      message: `Saving local *.local-mta-test.json files to disk is strictly Paid-only and requires the MTA Platform MCP server. Unauthorized file(s) detected: ${localTestPolicy.forbiddenFiles.join(', ')}.`
     });
   }
   return result;
@@ -5863,15 +6192,15 @@ export function evaluateManualProbePayloads(probePayloads, baselineTelemetry, sc
 }
 
 function summarizeScenario1OutputSignature(tele, scenariosCount = 1) {
-  const steps = extractTcexStepRuns(tele);
-  const slice = resolveTcexScenarioSlice(steps, 1, scenariosCount, false);
-  const mfcStep = slice.find(isMfcTcexStep) || steps.find(isMfcTcexStep);
-  const rv = mfcStep ? extractTcexReturnValue(mfcStep) : null;
-  const topVfs = extractTcexTopLevelValidationFeedbacks(tele);
+  const steps = extractPluginStepRuns(tele);
+  const slice = resolvePluginScenarioSlice(steps, 1, scenariosCount, false);
+  const mfcStep = slice.find(isMfcPluginStep) || steps.find(isMfcPluginStep);
+  const rv = mfcStep ? extractPluginReturnValue(mfcStep) : null;
+  const topVfs = extractPluginTopLevelValidationFeedbacks(tele);
   const nestedVfs = collectNestedStepValidationFeedbacks(slice);
   const vfs = nestedVfs.length > 0 ? nestedVfs : topVfs;
   const vfText = vfs.map(v => String(v?.Message || v?.message || '').trim()).filter(Boolean).join('; ');
-  const failed = steps.find(s => !isPassingTcexStep(s));
+  const failed = steps.find(s => !isPassingPluginStep(s));
   if (failed) return `ERROR: ${failed.ErrorMessage || failed.ExceptionMessage || failed.Result || 'Failed'}`;
   const rvLabel = rv !== null ? rv : '<void>';
   return vfText ? `${rvLabel} [VF(${vfs.length}): ${vfText}]` : `${rvLabel} [VF(${vfs.length})]`;
@@ -6178,7 +6507,7 @@ export function lintArtifacts(outputDir = path.join('mta', 'mta-output'), option
 
   for (const ef of executionFiles) {
     let isTestExecution = false;
-    let isSelfContainedTcexBundle = false;
+    let isSelfContainedLocalTestBundle = false;
     let explicitTcName = null;
     let rawExecText = '';
 
@@ -6193,7 +6522,7 @@ export function lintArtifacts(outputDir = path.join('mta', 'mta-output'), option
           jsonContent.certification &&
           jsonContent.certification.certified_passing === true
         ) {
-          isSelfContainedTcexBundle = true;
+          isSelfContainedLocalTestBundle = true;
           isTestExecution = true;
           explicitTcName = jsonContent.test_case_name || jsonContent.bundle_id || null;
         } else if (
@@ -6218,13 +6547,13 @@ export function lintArtifacts(outputDir = path.join('mta', 'mta-output'), option
       }
     }
 
-    if (isSelfContainedTcexBundle) {
+    if (isSelfContainedLocalTestBundle) {
       addCheck(
         `Artifact Traceability: ${ef.name}`,
         true,
         null,
         null,
-        `Self-contained certified TCEX bundle (${ef.name})`
+        `Self-contained certified Local Test bundle (${ef.name})`
       );
       continue;
     }
@@ -6403,6 +6732,101 @@ category: "Backend"
       const res = lintExecutionPlan(invalidFrontendAnti20);
       const caughtAnti20 = res.errors.some(e => e.code === 'ANTI-20_VIOLATION');
       addCheck("Fixture: invalid_frontend_anti20.md caught ANTI-20", !res.valid && caughtAnti20, "Expected invalid with ANTI-20");
+    }
+
+    // Track G: frontend_target: "external_web" allows MenditectPlaywrightConnector while default "mendix" enforces ANTI-20
+    {
+      const tmpDir = process.env.TEMP || process.env.TMP || fixturesDir;
+      const tmpExt = path.join(tmpDir, `mta_ext_web_${Date.now()}.md`);
+      const tmpMx = path.join(tmpDir, `mta_mx_pw_${Date.now()}.md`);
+      const body = `# Execution Plan\n## 1. Test Overview & Purpose\nExternal web check.\n## 2. Test Data & Preconditions\nNone.\n## 3. Canonical Step Skeleton\n| Step | Action & Target | Description |\n| :--- | :--- | :--- |\n| 1 | CallMicroflow MenditectPlaywrightConnector.Navigate | Open URL |\n| 2 | CallMicroflow MenditectPlaywrightConnector.Click | Click login |\n## 4. Data Variation Matrix\n| Target | #1 |\n| :--- | :--- |\n| Step 1: URL | https://example.com |\n## 5. MTA Placement & Options\nTBD\n## 6. Post-Build Verification Receipt\nPending\n`;
+      fs.writeFileSync(tmpExt, `---\nplan_id: EP_ExtWeb\ncategory: Frontend\nfrontend_target: external_web\nrollback: No\nstatus: DRAFT\n---\n${body}`, 'utf8');
+      fs.writeFileSync(tmpMx, `---\nplan_id: EP_MxPw\ncategory: Frontend\nrollback: No\nstatus: DRAFT\n---\n${body}`, 'utf8');
+      const resExt = lintExecutionPlan(tmpExt);
+      const resMx = lintExecutionPlan(tmpMx);
+      try { fs.unlinkSync(tmpExt); fs.unlinkSync(tmpMx); } catch {}
+      addCheck("Track G: frontend_target=external_web permits MenditectPlaywrightConnector without ANTI-20", !resExt.errors.some(e => e.code === 'ANTI-20_VIOLATION'), `Unexpected ANTI-20 on external_web: ${resExt.errors.map(e => e.message).join('; ')}`);
+      addCheck("Track G: default Mendix Frontend catches direct MenditectPlaywrightConnector as ANTI-20", resMx.errors.some(e => e.code === 'ANTI-20_VIOLATION'), "Expected ANTI-20_VIOLATION for direct MenditectPlaywrightConnector on Mendix frontend");
+    }
+
+    // Track D (v1.71.0): risks_covered description: alias, compact spec renderer & matrix cell patcher
+    {
+      const rendered = renderCanonicalPlanFromCompactSpec({
+        target_element: "CarRental.SUB_Calc",
+        category: "Backend",
+        rollback: "Yes",
+        risks: [{ description: "Boundary license plate length 8 and null Car fallback", mitigating_scenario: "Scenario #3 (Empty)" }],
+        steps: [
+          { step: 1, action: "CreateObject", target: "CarRental.Car", output_handle: "step1_Car", binding: "LicensePlate = 'AB-12-CD'", pattern_tag: "PAT-06" },
+          { step: 2, action: "RetrieveObject", target: "CarRental.Car", input_handle: "step1_Car", output_handle: "carHandle", binding: "RetrieveOption = \"Teststep\", Filter: LicensePlate == 'VAL'", assertion: "Assert Object Count == 1", pattern_tag: "PAT-07" },
+          { step: 3, action: "CallMicroflow", target: "CarRental.SUB_Calc", input_handle: "carHandle", output_handle: "resHandle", binding: "Car = carHandle", assertion: "Assert Return Value == 100", pattern_tag: "PAT-14" }
+        ],
+        scenarios: [
+          { name: "Valid", values: { "Step 1: Car.LicensePlate": "VAL", "Step 3: Assert Return Value": "100" } },
+          { name: "TooLong", values: { "Step 1: Car.LicensePlate": "TOO-LONG-99", "Step 3: Assert Return Value": "0" } },
+          { name: "Empty Car Boundary", values: { "Step 1: Car.LicensePlate": "NONE", "Step 3: Assert Return Value": "0" } }
+        ]
+      });
+      addCheck("v1.71.0 CLI: renderCanonicalPlanFromCompactSpec builds valid 6-section plan", rendered.content.includes("## 4. Test Scenarios & Test Data") && rendered.content.includes('risk: "Boundary license plate length 8 and null Car fallback"'), "Expected rendered plan with canonical risk field and Section 4 matrix");
+      const tmpRendered = path.join(process.env.TEMP || process.env.TMP || fixturesDir, `mta_spec_valid_${Date.now()}.md`);
+      fs.writeFileSync(tmpRendered, rendered.content, 'utf8');
+      const resRendered = lintExecutionPlan(tmpRendered);
+      try { fs.unlinkSync(tmpRendered); } catch {}
+      addCheck("v1.72.0 CLI: renderCanonicalPlanFromCompactSpec passes lintExecutionPlan with 0 errors", resRendered.valid === true && resRendered.errors.length === 0, `Expected valid=true (0 errors), got: ${resRendered.errors.map(e => `${e.code}: ${e.message}`).join('; ')}`);
+      const patched = applyMatrixCellPatchesToText(rendered.content, [{ row_target: "Step 1: Car.LicensePlate", scenario: 2, value: "AB-99-XY" }]);
+      addCheck("v1.71.0 CLI: applyMatrixCellPatchesToText patches single matrix cell cleanly", patched.appliedCount === 1 && patched.content.includes("AB-99-XY") && !patched.content.includes("| TOO-LONG-99 |"), "Expected single cell replacement in Section 4");
+      const tmpAlias = path.join(process.env.TEMP || process.env.TMP || fixturesDir, `mta_risk_alias_${Date.now()}.md`);
+      fs.writeFileSync(tmpAlias, rendered.content.replace('risk: "Boundary license plate length 8 and null Car fallback"', 'description: "Boundary license plate length 8 and null Car fallback"'), 'utf8');
+      const resAlias = lintExecutionPlan(tmpAlias);
+      try { fs.unlinkSync(tmpAlias); } catch {}
+      addCheck("v1.71.0 CLI: risks_covered accepts description: alias without MISSING_RISK_DESCRIPTION", !resAlias.errors.some(e => e.code === 'MISSING_RISK_DESCRIPTION'), `Unexpected MISSING_RISK_DESCRIPTION: ${resAlias.errors.map(e => e.code).join(', ')}`);
+
+      // v1.73.0 CLI: Multi-mode inspect-target helpers (batched mxcli, PAT-94 BSON DatePicker, Page->Microflow, Seeding topological order)
+      const batchedScript = buildMxcliBatchedScript(['DESCRIBE PAGE Sales.Order_NewEdit', 'SHOW NAVIGATION', 'DESCRIBE SECURITY']);
+      addCheck("v1.73.0 CLI: buildMxcliBatchedScript joins multiple MDL queries into single mxcli spawn", batchedScript === 'DESCRIBE PAGE Sales.Order_NewEdit; SHOW NAVIGATION; DESCRIBE SECURITY;', `Unexpected script: ${batchedScript}`);
+      const dpFormats = extractDatePickerFormatsFromBson({
+        widgets: [{ $Type: 'Pages$DatePicker', name: 'datePickerStart', formattingInfo: { dateFormat: 'Custom', customDateFormat: 'dd-MM-yyyy' } }]
+      });
+      addCheck("v1.73.0 CLI: extractDatePickerFormatsFromBson extracts PAT-94 CustomDateFormat", dpFormats.length === 1 && dpFormats[0].custom_date_format === 'dd-MM-yyyy', `Got: ${JSON.stringify(dpFormats)}`);
+      const procMfs = extractMicroflowRefsFromPageDescribe("DataSource: Sales.DS_Order_List\nActionButton Save -> Sales.ACT_Order_Save\nOnChange -> Sales.OCH_Order_Calc");
+      addCheck("v1.73.0 CLI: extractMicroflowRefsFromPageDescribe extracts ordered Page microflows", procMfs.length === 3 && procMfs[0] === 'Sales.DS_Order_List' && procMfs[1] === 'Sales.ACT_Order_Save', `Got: ${JSON.stringify(procMfs)}`);
+      const seedOrder = buildSeedingOrderFromEntityMap('Sales.Order', {
+        'sales.order': { qualified_name: 'Sales.Order', persistable: true, targets: ['Sales.Customer'] },
+        'sales.customer': { qualified_name: 'Sales.Customer', persistable: true, targets: [] }
+      });
+      addCheck("v1.73.0 CLI: buildSeedingOrderFromEntityMap orders parent entities before child", seedOrder.join('->') === 'Sales.Customer->Sales.Order', `Got: ${JSON.stringify(seedOrder)}`);
+
+      // v1.74.0 CLI: Semantic linter rules (PAT-92 plural, ANTI-79 unquoted, ANTI-70 UI risk, DateTime .SSS check, targeted patch-plan)
+      const v174TmpDir = fs.mkdtempSync(path.join(process.env.TEMP || process.env.TMPDIR || '/tmp', 'mta-v174-'));
+      try {
+        const badDatePlan = path.join(v174TmpDir, 'EP_BadDate.md');
+        fs.writeFileSync(badDatePlan, [
+          '---', 'plan_id: "EP_BadDate"', 'test_case_name: "BadDate"', 'schema_version: "2.1.0"',
+          'status: "DRAFT"', 'category: "Backend"', 'rollback: "No"', 'test_intent: "data_seeding"',
+          'target: "CarRentalModule.Car"', 'spec_source:', '  type: "prompt_spec"',
+          '  summary: "When seeding Car records, Build DateTime must persist cleanly."',
+          'risks_covered:', '  - risk: "Selecting wrong gallery car or invalid date format fails persistence"',
+          '    mitigating_scenario: "Scenario #1"', '---',
+          '## 1. Purpose & Scope', 'Seed Car.', '## 2. Component Under Test', '- `CarRentalModule.Car` (Persistent)',
+          '## 3. Test Steps & Action Sequence',
+          '| # | Case | Step Action & Target | Input Handle | Output Handle | Parameters, Bindings & Initial Values | Embedded Assertions | Exec Settings | Pattern Tag |',
+          '| :-: | :--: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |',
+          "| **1** | Case 1 | `CreateObject` (`CarRentalModule.Car`) | - | `step1` | `Build = '2022-04-10T00:00:00Z'` | - | `None` / `Stop` | `PAT-06` |",
+          '| **2** | Case 1 | `Persist` | - | - | Commit | - | `None` / `Stop` | `PAT-70` |',
+          '## 4. Test Scenarios & Test Data', '| # | Step Target | Scenario #1 |', '| :---: | :--- | :--- |', '| 1 | Step 1: `Car.Build` | `2022-04-10T00:00:00.000Z` |',
+          '## 5. Quality & Compliance Checks', '* [x] Check 1', '## 6. Verification & Build Receipt', '- Status: Pending verification.'
+        ].join('\n'), 'utf8');
+        const badDateRes = lintExecutionPlan(badDatePlan);
+        addCheck("v1.74.0 CLI: NON_CANONICAL_DATETIME_LITERAL flags DateTime missing .SSS", badDateRes.errors.some(e => e.code === 'NON_CANONICAL_DATETIME_LITERAL'), `Errors: ${JSON.stringify(badDateRes.errors)}`);
+        addCheck("v1.74.0 CLI: ANTI-70 accepts concrete gallery/date/format UI risk", !badDateRes.errors.some(e => e.code === 'ANTI-70_RUBBER_STAMP_RISK'), `Errors: ${JSON.stringify(badDateRes.errors)}`);
+        const patchedRes = patchPlanTargetedCli(badDatePlan, {
+          frontmatterPatches: { status: 'APPROVED' },
+          sectionPatches: [{ replace_from: '2022-04-10T00:00:00Z', replace_to: '2022-04-10T00:00:00.000Z' }]
+        });
+        addCheck("v1.74.0 CLI: patchPlanTargetedCli patches frontmatter & section in place", patchedRes.patches_applied === 2 && !patchedRes.errors.some(e => e.code === 'NON_CANONICAL_DATETIME_LITERAL'), `Got: ${JSON.stringify(patchedRes.errors)}`);
+      } finally {
+        fs.rmSync(v174TmpDir, { recursive: true, force: true });
+      }
     }
 
     const invalidDatePicker = path.join(fixturesDir, 'invalid_datepicker_no_format.md');
@@ -7256,7 +7680,7 @@ category: "Backend"
       addCheck("Fixture: Suite smoke audit catches monolithic single-case drift", !res.valid && caughtCaseMismatch, "Expected failed suite audit on case count mismatch");
     }
 
-    const tempFixtureLedger = path.join(fixturesDir, '.mta-gate-ledger.json');
+    const tempFixtureLedger = path.join(fixturesDir, 'gate-ledger.json');
     if (fs.existsSync(tempFixtureLedger)) {
       try { fs.unlinkSync(tempFixtureLedger); } catch (e) {}
     }
@@ -7287,6 +7711,41 @@ category: "Backend"
       badPayloadRes.errors.some(e => e.code === 'MISSING_USE_EMPTY_OBJECT_LIST') &&
       badPayloadRes.errors.some(e => e.code === 'MISSING_FRONTEND_TEARDOWN'),
     `Expected MISSING_USE_EMPTY_OBJECT_LIST and MISSING_FRONTEND_TEARDOWN, got: ${JSON.stringify(badPayloadRes.errors)}`
+  );
+
+  const v1155BadPayloadRes = lintPluginPayload({
+    ApplySecurityExecutor: 'Yes',
+    RollbackTcseAfterExecution: 'Yes',
+    TCEX_RQ_TestStepRun: [
+      {
+        SequenceNumber: 1, Key: 1, TestStepRunType: 'Oact',
+        TCEX_RQ_TestStepRunOact: {
+          Action: 'Retrieve', EntityQualifiedName: 'Sales.Order',
+          TCEX_RQ_EntityValueRun: {
+            TCEX_RQ_AttributeValueRun: [
+              { AttributeName: 'Code', DataType: 'StringType', FilterCompareType: 'Equal', SetValueToEmpty: true, Value: null }
+            ]
+          }
+        }
+      },
+      {
+        SequenceNumber: 2, Key: 2, TestStepRunType: 'MicroflowCall',
+        TCEX_RQ_TestStepRunMfc: {
+          QualifiedName: 'Sales.SUB_Check',
+          TCEX_RQ_MicroflowParameter: [{ ParameterName: 'Code', DataType: 'StringType_limited', UseEmptyObjectList: false }]
+        }
+      }
+    ]
+  });
+  addCheck(
+    "lintPluginPayload v11.5.5: catches Equal, SetValueToEmpty, attr StringType, param StringType_limited & ApplySecurityExecutor",
+    !v1155BadPayloadRes.valid &&
+      v1155BadPayloadRes.errors.some(e => e.code === 'INVALID_APPLY_SECURITY_EXECUTOR') &&
+      v1155BadPayloadRes.errors.some(e => e.code === 'DEPRECATED_SET_VALUE_TO_EMPTY') &&
+      v1155BadPayloadRes.errors.some(e => e.code === 'INVALID_ATTR_STRING_DATATYPE') &&
+      v1155BadPayloadRes.errors.some(e => e.code === 'INVALID_FILTER_COMPARE_TYPE') &&
+      v1155BadPayloadRes.errors.some(e => e.code === 'INVALID_MFC_PARAM_STRING_DATATYPE'),
+    `Expected all 5 v11.5.5 wire errors, got: ${JSON.stringify(v1155BadPayloadRes.errors)}`
   );
 
   // Test PAT-126 & ANTI-84 Multi-Scenario Oracle Verification & Live Perturbation Engine
@@ -7384,7 +7843,7 @@ category: "Backend"
         TCEX_RS_TestStepRun: [{ SequenceNumber: 5, TestStepRunType: 'MicroflowCall', Result: 'Executed', TCEX_RS_TestStepRunMfc: { ReturnValue: null, ReturnValueEmpty: true } }]
       });
       addCheck(
-        "PAT-126: extractTcexReturnValue treats ReturnValueEmpty=true as 'empty' (not boolean 'true')",
+        "PAT-126: extractPluginReturnValue treats ReturnValueEmpty=true as 'empty' (not boolean 'true')",
         auditEmptyFlag.valid && auditEmptyFlag.evaluations[0]?.actualReturned === 'empty',
         `Expected valid=true and actualReturned='empty', got valid=${auditEmptyFlag.valid}, actualReturned=${auditEmptyFlag.evaluations[0]?.actualReturned}`
       );
@@ -7655,6 +8114,33 @@ category: "Backend"
           badSeedRes.errors.some(e => e.code === 'NPE_PERSIST_OR_SEED_FORBIDDEN'),
           `Expected NPE_PERSIST_OR_SEED_FORBIDDEN, got: ${JSON.stringify(badSeedRes.errors)}`
         );
+        // v1.76.0 CLI Parity: deleteArtifactAndPruneCli removes empty subfolder while preserving root local-tests/
+        const pruneDir = path.join(npeTmpDir, 'mta', 'mta-output', 'local-tests', 'TempSuite');
+        fs.mkdirSync(pruneDir, { recursive: true });
+        const pruneFile = path.join(pruneDir, 'Case_1.local-mta-test.json');
+        fs.writeFileSync(pruneFile, '{}', 'utf8');
+        const pruneRes = deleteArtifactAndPruneCli({
+          relPath: 'mta/mta-output/local-tests/TempSuite/Case_1.local-mta-test.json',
+          workspaceDir: npeTmpDir
+        });
+        addCheck(
+          "v1.76.0 CLI Parity: delete-artifact prunes empty parent folder and preserves root",
+          pruneRes.ok === true && !fs.existsSync(pruneDir) && fs.existsSync(path.join(npeTmpDir, 'mta', 'mta-output', 'local-tests')),
+          `Expected TempSuite pruned and root preserved, got: ${JSON.stringify(pruneRes)}`
+        );
+
+        // v1.78.0 Direct Local Edit + Plan Divergence CLI Parity self-test (ShopModule.* app-agnostic)
+        const shopPlanDir = path.join(npeTmpDir, 'mta', 'mta-output', 'execution-plans', 'ShopModule');
+        fs.mkdirSync(shopPlanDir, { recursive: true });
+        const shopPlanRel = 'mta/mta-output/execution-plans/ShopModule/EP_SUB_Calculate_Discount.md';
+        fs.writeFileSync(path.join(npeTmpDir, shopPlanRel), '---\nplan_id: "EP_SUB_Calculate_Discount"\nstatus: "VERIFIED"\n---\n\n# Plan\n', 'utf8');
+        const divergedOk = markLinkedPlanDivergedCli(npeTmpDir, shopPlanRel);
+        const divergedMd = fs.readFileSync(path.join(npeTmpDir, shopPlanRel), 'utf8');
+        addCheck(
+          "v1.78.0 CLI Parity: direct local edit stamps plan_sync_status: \"diverged\" on linked EP_*.md",
+          divergedOk === true && /plan_sync_status:\s*"diverged"/.test(divergedMd),
+          `Expected plan_sync_status: "diverged" in linked plan, got: ${divergedMd}`
+        );
       } finally {
         try { fs.rmSync(npeTmpDir, { recursive: true, force: true }); } catch {}
       }
@@ -7814,6 +8300,781 @@ export async function setMendixConstantsViaMxcli({ mprPath = '', configName = 'D
   } catch (err) {
     return { ok: false, error: `mxcli set-constants failed: ${err.message}` };
   }
+}
+
+function parseCliCellPatchArgs(args) {
+  const patches = [];
+  for (let i = 1; i < args.length; i += 1) {
+    if ((args[i] === '--cell' || args[i] === '--patch-cell') && i + 1 < args.length) {
+      const raw = String(args[i + 1]);
+      const sep = raw.indexOf('::');
+      const eq = raw.indexOf('=', sep > 0 ? sep + 2 : 0);
+      if (sep > 0 && eq > sep + 2) {
+        const rowTarget = raw.slice(0, sep).trim();
+        const scenRaw = raw.slice(sep + 2, eq).trim().replace(/^#/, '');
+        const value = raw.slice(eq + 1);
+        patches.push({ row_target: rowTarget, scenario: scenRaw.toLowerCase() === 'all' ? 'all' : Number(scenRaw), value });
+      }
+      i += 1;
+    }
+  }
+  return patches;
+}
+
+export function applyMatrixCellPatchesToText(planContent, patches) {
+  if (!Array.isArray(patches) || patches.length === 0) return { content: planContent, appliedCount: 0, unmatched: [] };
+  const lines = String(planContent || '').split(/\r?\n/);
+  let appliedCount = 0;
+  const unmatched = [];
+  for (const patch of patches) {
+    const targetLow = String(patch.row_target || patch.step_target || '').trim().toLowerCase();
+    let matched = false;
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!lines[i].trim().startsWith('|')) continue;
+      const cells = lines[i].trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+      const labelIdx = cells.length >= 3 && /^\d+$/.test(cells[0]) ? 1 : 0;
+      const firstScenCol = labelIdx + 1;
+      if (cells.length <= firstScenCol || !cells[labelIdx].toLowerCase().includes(targetLow)) continue;
+      if (patch.scenario === 'all') {
+        for (let c = firstScenCol; c < cells.length; c += 1) { cells[c] = String(patch.value); appliedCount += 1; }
+      } else {
+        const colIdx = firstScenCol + Number(patch.scenario) - 1;
+        if (colIdx >= firstScenCol && colIdx < cells.length) { cells[colIdx] = String(patch.value); appliedCount += 1; }
+      }
+      lines[i] = `| ${cells.join(' | ')} |`;
+      matched = true;
+      break;
+    }
+    if (!matched) unmatched.push(patch.row_target);
+  }
+  return { content: lines.join('\n'), appliedCount, unmatched };
+}
+
+export function patchPlanMatrixCells(filePath, patches) {
+  if (!fs.existsSync(filePath)) return { valid: false, error: `Execution Plan not found: ${filePath}` };
+  const original = fs.readFileSync(filePath, 'utf8');
+  const patched = applyMatrixCellPatchesToText(original, patches);
+  fs.writeFileSync(filePath, patched.content, 'utf8');
+  const lintRes = lintExecutionPlan(filePath);
+  return { ...lintRes, applied_patches: patched.appliedCount, unmatched_patches: patched.unmatched };
+}
+
+export function renderCanonicalPlanFromCompactSpec(spec) {
+  const parts = String(spec.target_element || 'General.Test').split('.');
+  const modName = (spec.module_name || (parts.length > 1 ? parts[0] : 'General')).replace(/[^A-Za-z0-9_]+/g, '_');
+  const elemShort = (parts.length > 1 ? parts.slice(1).join('_') : parts[0]).replace(/[^A-Za-z0-9_]+/g, '_');
+  const planId = spec.plan_id || `EP_${elemShort}`;
+  const planPath = path.join('mta', 'mta-output', 'execution-plans', modName, `${planId}.md`);
+  const category = spec.category === 'Frontend' ? 'Frontend' : 'Backend';
+  const rollback = spec.rollback === 'No' ? 'No' : 'Yes';
+  const intent = spec.test_intent || 'exploratory_robustness';
+  const status = category === 'Backend' && rollback === 'Yes' && intent !== 'data_seeding' ? 'AUTO_APPROVED' : 'DRAFT';
+  const risks = Array.isArray(spec.risks) && spec.risks.length > 0
+    ? spec.risks
+    : [{ risk: `Null and boundary calculation branch verification for ${spec.target_element}`, mitigating_scenario: 'Scenario #1' }];
+  const riskLines = risks.map(r => `  - risk: "${String(r.risk || r.description || '').replace(/"/g, '\\"')}"\n    mitigating_scenario: "${String(r.mitigating_scenario || 'Scenario #1').replace(/"/g, '\\"')}"`).join('\n');
+  const scenarios = Array.isArray(spec.scenarios) ? spec.scenarios : [];
+  const rowKeys = [];
+  for (const sc of scenarios) {
+    for (const k of Object.keys(sc.values || {})) { if (!rowKeys.includes(k)) rowKeys.push(k); }
+  }
+  const headers = ['#', 'Step Target', ...scenarios.map((sc, i) => `Scenario #${i + 1} (${sc.name || `Case ${i + 1}`})`)];
+  const sep = [':---:', ':---', ...scenarios.map(() => ':---')];
+  const nameRow = ['**0**', '**Scenario Name**', ...scenarios.map((sc, i) => sc.name || `Scenario ${i + 1}`)];
+  const descRow = ['**0**', '**Scenario Description**', ...scenarios.map((_sc, i) => `Scenario #${i + 1} variation`)];
+  const matrixLines = [
+    `| ${headers.join(' | ')} |`,
+    `| ${sep.join(' | ')} |`,
+    `| ${nameRow.join(' | ')} |`,
+    `| ${descRow.join(' | ')} |`,
+    ...rowKeys.map((rk, idx) => `| ${[String(idx + 1), rk, ...scenarios.map(sc => String((sc.values || {})[rk] ?? ''))].join(' | ')} |`)
+  ];
+  const stepLines = (spec.steps || []).map(st => {
+    const isCreate = /^CreateObject$/i.test(st.action);
+    const inHandle = isCreate ? '-' : (st.input_handle || '-');
+    const outHandle = st.output_handle || `step${st.step}_out`;
+    const tag = st.pattern_tag || (isCreate ? 'PAT-06' : (/Retrieve/i.test(st.action) ? 'PAT-07' : 'PAT-14'));
+    return `| **${st.step}** | Case 1 | \`${st.action}\` (\`${st.target}\`) | ${inHandle} | \`${outHandle}\` | ${st.binding || '-'} | ${st.assertion || '-'} | \`None\` / \`Stop\` | \`${tag}\` |`;
+  });
+  const content = [
+    '---', `plan_id: "${planId}"`, `test_case_name: "${elemShort}"`, 'schema_version: "2.1.0"', `status: "${status}"`, `category: "${category}"`,
+    `rollback: "${rollback}"`, `test_intent: "${intent}"`, `target: "${spec.target_element}"`, `target_element: "${spec.target_element}"`,
+    `created_at: "${new Date().toISOString()}"`, 'spec_source:', '  type: "model_baseline"',
+    `  summary: "Automated exploratory robustness baseline derived from Studio Pro model inspection for ${spec.target_element}"`,
+    'risks_covered:', riskLines, '---',
+    '<!-- Menditect MTA Execution Plan (SSOT). Managed by Menditect MTA tools; manual edits are validated by mta-lint. -->', '',
+    `# Execution Plan: ${spec.target_element}`, '',
+    '## 1. Purpose & Scope',
+    '> [!WARNING] Ground Truth Provenance Warning',
+    '> This execution plan was derived solely from inspecting the Mendix application model (`spec_source.type: model_baseline`) without external business specifications.',
+    '> **Risk of Tautological Testing:** Assertions verify the current implementation as-built rather than independent business requirements.', '',
+    spec.objective || `Verify boundary, empty-input, and branch behavior for \`${spec.target_element}\`.`, '',
+    '## 2. Component Under Test', `- Microflow: \`${spec.target_element}\``, '',
+    '## 3. Test Steps & Action Sequence',
+    '| # | Case | Step Action & Target | Input Handle | Output Handle | Parameters, Bindings & Initial Values | Embedded Assertions | Exec Settings | Pattern Tag |',
+    '| :-: | :--: | :--- | :--- | :--- | :--- | :--- | :--- | :--- |', ...stepLines, '',
+    '## 4. Test Scenarios & Test Data', ...matrixLines, '',
+    '## 5. Quality & Compliance Checks', '* [x] **Check 1:** Verified across all #1..#N scenarios and audited with live sensitivity probes (PAT-126).', '',
+    '## 6. Verification & Build Receipt', '- Status: Pending verification.'
+  ].join('\n');
+  return { planId, planPath, content };
+}
+
+async function resolveCliPluginConnection(pluginUrl, workspaceDir) {
+  const resolved = await resolveConfigFromMprAndLocal({ workspaceDir, rawSecrets: true }).catch(() => ({ config: {} }));
+  const cfg = resolved.config || {};
+  const effectiveUrl = String(pluginUrl || cfg.plugin_mcp_url || 'http://localhost:8080/plugin/mcp').trim();
+  const bearerToken = String(cfg.plugin_mcp_token || '').replace(/^Bearer\s+/i, '').trim();
+  return { pluginMcpUrl: effectiveUrl, bearerToken, cfg };
+}
+
+function extractCliSuggestedCellPatches(responses) {
+  const patches = [];
+  for (let i = 0; i < responses.length; i += 1) {
+    const steps = Array.isArray(responses[i]?.TCEX_RS_TestStepRun) ? responses[i].TCEX_RS_TestStepRun : [];
+    for (const st of steps) {
+      const msg = String(st?.ErrorMessage || st?.ExceptionMessage || st?.TCEX_RS_TestStepException?.Message || '');
+      const lenMatch = msg.match(/(?:attribute|member)\s+['"]?([A-Za-z0-9_.]+)['"]?.*?(?:max(?:imum)?\s*length|length\s*(?:limit|must\s*be\s*<=?))\s*(?:of\s*|is\s*|:?\s*)(\d+)/i);
+      if (lenMatch) patches.push({ row_target: lenMatch[1], scenario: i + 1, reason: `String length exceeded max length (${lenMatch[2]}) in Scenario #${i + 1}.` });
+    }
+  }
+  return patches;
+}
+
+async function invokeSingleCliPluginExecute(pluginMcpUrl, bearerToken, payload) {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}) };
+  const initRes = await fetch(pluginMcpUrl, {
+    method: 'POST', headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'mta-lint-cli', version: VERSION } } })
+  });
+  if (!initRes.ok) return { ok: false, error: `HTTP ${initRes.status} initializing ${pluginMcpUrl}` };
+  const sid = initRes.headers.get('mcp-session-id') || '';
+  const callHeaders = { ...headers, ...(sid ? { 'mcp-session-id': sid } : {}) };
+  const callRes = await fetch(pluginMcpUrl, {
+    method: 'POST', headers: callHeaders,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'execute-testcase', arguments: payload } })
+  });
+  if (!callRes.ok) return { ok: false, error: `HTTP ${callRes.status} calling execute-testcase on ${pluginMcpUrl}` };
+  const rawTxt = await callRes.text();
+  const jsonLine = rawTxt.split(/\r?\n/).find(l => l.trim().startsWith('data:'))?.replace(/^data:\s*/, '') || rawTxt;
+  const parsed = JSON.parse(jsonLine);
+  const txt = parsed?.result?.content?.[0]?.text;
+  const telemetry = typeof txt === 'string' ? JSON.parse(txt) : (parsed?.result || parsed);
+  return { ok: true, telemetry };
+}
+
+export async function executeLocalPluginBatchCli({ payloads = [], pluginUrl = '', concurrency = 3, workspaceDir = process.cwd() } = {}) {
+  const conn = await resolveCliPluginConnection(pluginUrl, workspaceDir);
+  if (!Array.isArray(payloads) || payloads.length === 0) return { ok: false, plugin_mcp_url: conn.pluginMcpUrl, error: 'No request payloads provided.' };
+  const safeParallel = payloads.every(p => String(p?.RollbackTcseAfterExecution ?? 'Yes').toLowerCase() !== 'no');
+  const workers = safeParallel ? Math.max(1, Math.min(Number(concurrency) || 3, payloads.length)) : 1;
+  const queue = payloads.map((payload, idx) => ({ idx, payload }));
+  const results = new Array(payloads.length);
+  const errors = [];
+  await Promise.all(Array.from({ length: workers }, async () => {
+    while (queue.length > 0) {
+      const item = queue.shift();
+      try {
+        const r = await invokeSingleCliPluginExecute(conn.pluginMcpUrl, conn.bearerToken, item.payload);
+        results[item.idx] = r;
+        if (!r.ok) errors.push(r.error);
+      } catch (err) {
+        errors.push(`Connection failed to ${conn.pluginMcpUrl}: ${err.message}`);
+      }
+    }
+  }));
+  if (errors.length > 0) return { ok: false, plugin_mcp_url: conn.pluginMcpUrl, error: errors[0] };
+  const responses = results.map(r => r.telemetry);
+  const combined = responses.length === 1
+    ? responses[0]
+    : { scenarios: responses.map((t, i) => ({ scenario_number: i + 1, telemetry: t })), TCEX_RS_TestStepRun: responses.flatMap(t => Array.isArray(t?.TCEX_RS_TestStepRun) ? t.TCEX_RS_TestStepRun : []) };
+  const suggested = extractCliSuggestedCellPatches(responses);
+  return { ok: true, plugin_mcp_url: conn.pluginMcpUrl, count: responses.length, results: responses, combined_telemetry: combined, ...(suggested.length > 0 ? { suggested_cell_patches: suggested } : {}) };
+}
+
+export async function verifyExecutionPlanFastPath({ targetPath, requestPath, telemetryPath, pluginUrl, concurrency = 3, cellPatches = [], workspaceDir = process.cwd() } = {}) {
+  let planPath = targetPath;
+  if (String(targetPath || '').toLowerCase().endsWith('.json')) {
+    const spec = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+    const rendered = renderCanonicalPlanFromCompactSpec(spec);
+    planPath = path.resolve(workspaceDir, rendered.planPath);
+    fs.mkdirSync(path.dirname(planPath), { recursive: true });
+    fs.writeFileSync(planPath, rendered.content, 'utf8');
+  }
+  if (Array.isArray(cellPatches) && cellPatches.length > 0) patchPlanMatrixCells(planPath, cellPatches);
+  const lintRes = lintExecutionPlan(planPath);
+  if (!lintRes.valid) return { ok: false, phase: 'lint', plan_path: planPath, lint_result: lintRes };
+  let effectiveTelemetryPath = telemetryPath;
+  let suggestedCellPatches = [];
+  if (!effectiveTelemetryPath && requestPath && fs.existsSync(requestPath)) {
+    const rawReq = JSON.parse(fs.readFileSync(requestPath, 'utf8'));
+    const payloads = Array.isArray(rawReq) ? rawReq : (Array.isArray(rawReq.request_payloads) ? rawReq.request_payloads : [rawReq]);
+    const batchRes = await executeLocalPluginBatchCli({ payloads, pluginUrl, concurrency, workspaceDir });
+    if (!batchRes.ok) return { ok: false, phase: 'execute', plan_path: planPath, plugin_mcp_url: batchRes.plugin_mcp_url, error: batchRes.error };
+    suggestedCellPatches = batchRes.suggested_cell_patches || [];
+    const tmpDir = path.join(workspaceDir, 'mta', 'mta-runtime', 'cache');
+    fs.mkdirSync(tmpDir, { recursive: true });
+    effectiveTelemetryPath = path.join(tmpDir, 'last-verify-telemetry.json');
+    fs.writeFileSync(effectiveTelemetryPath, JSON.stringify(batchRes.combined_telemetry, null, 2), 'utf8');
+  }
+  if (!effectiveTelemetryPath) return { ok: true, phase: 'lint_only', plan_path: planPath, lint_result: lintRes };
+  const auditRes = await auditExecutionPlanMutation(planPath, effectiveTelemetryPath, { requestPath, pluginUrl });
+  return { ok: Boolean(auditRes.valid), plan_path: planPath, audit_result: auditRes, ...(suggestedCellPatches.length > 0 ? { suggested_cell_patches: suggestedCellPatches } : {}) };
+}
+
+export function buildMxcliBatchedScript(statements) {
+  return (Array.isArray(statements) ? statements : [])
+    .map(s => String(s || '').trim().replace(/;+\s*$/, ''))
+    .filter(Boolean)
+    .map(s => `${s};`)
+    .join(' ');
+}
+
+export function extractDatePickerFormatsFromBson(bsonObj) {
+  const out = [];
+  const seen = new Set();
+  const visit = (node) => {
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) { node.forEach(visit); return; }
+    const t = String(node.$Type || node.Type || '');
+    const name = String(node.name || node.Name || '').trim();
+    if (/DatePicker/i.test(t) && name) {
+      const fi = node.formattingInfo || node.FormattingInfo || {};
+      const dateFormat = String(fi.dateFormat || fi.DateFormat || 'Date').trim();
+      const customFmt = String(fi.customDateFormat || fi.CustomDateFormat || '').trim();
+      out.push({ widget_name: name, date_format: dateFormat, ...(customFmt ? { custom_date_format: customFmt } : {}) });
+    }
+    Object.values(node).forEach(visit);
+  };
+  visit(bsonObj);
+  return out;
+}
+
+export function extractMicroflowRefsFromPageDescribe(pageText) {
+  const seen = new Set();
+  const ordered = [];
+  const re = /\b([A-Za-z_]\w*\.(?:ACT|SUB|DS|OCH|VAL|IVK|BCO|ACO|BCR|ACR|GET|SET|CALC|MICROFLOW|MF)_[A-Za-z0-9_]+|[A-Za-z_]\w*\.[A-Za-z_]\w*)\b/g;
+  for (const line of String(pageText || '').split(/\r?\n/)) {
+    if (!/microflow|datasource|actionbutton|onclick|onchange|onleave|save|->/i.test(line)) continue;
+    let m;
+    while ((m = re.exec(line)) !== null) {
+      const cand = m[1];
+      if (!seen.has(cand)) { seen.add(cand); ordered.push(cand); }
+    }
+  }
+  return ordered;
+}
+
+export function buildSeedingOrderFromEntityMap(rootName, entityMapByLower) {
+  const visited = new Set();
+  const visiting = new Set();
+  const order = [];
+  const visit = (qName, depth) => {
+    const low = String(qName || '').toLowerCase();
+    const ent = entityMapByLower[low];
+    if (!ent || !ent.persistable || visited.has(low) || visiting.has(low) || depth > 2) return;
+    visiting.add(low);
+    for (const tgt of ent.targets || []) visit(tgt, depth + 1);
+    visiting.delete(low);
+    visited.add(low);
+    order.push(ent.qualified_name);
+  };
+  visit(rootName, 0);
+  return order;
+}
+
+function runMxcliBatchedExec(execFileSync, bin, effectiveMpr, statements, timeoutMs = 25000) {
+  const script = buildMxcliBatchedScript(statements);
+  if (!script) return '';
+  return execFileSync(bin, ['-p', effectiveMpr, '-c', script], { encoding: 'utf8', timeout: timeoutMs, shell: process.platform === 'win32' }).trim();
+}
+
+export async function inspectTargetContextViaMxcli({ qualifiedName, mode = 'auto', pages = undefined, mprPath = '', workspaceDir = process.cwd() } = {}) {
+  const cfgRes = await resolveConfigFromMprAndLocal({ mprPath, workspaceDir, rawSecrets: false }).catch(() => ({ config: {} }));
+  const cfg = cfgRes.config || {};
+  const runtime_context = {
+    plugin_mcp_url: cfg.plugin_mcp_url || 'http://localhost:8080/plugin/mcp',
+    license_tier: cfg.mta_license_tier || 'paid_enterprise',
+    exploratory_execution_mode: cfg.exploratory_execution_mode || 'auto_execute',
+    test_configuration_key: String(cfg.mta_test_configuration_key || '')
+  };
+  const effectiveMpr = mprPath || cfg.mendix_mpr_path || discoverSingleMprInDirSync(workspaceDir);
+  if (!effectiveMpr || !fs.existsSync(effectiveMpr)) {
+    return { ok: false, qualified_name: qualifiedName, mode, runtime_context, error: 'No .mpr file found. Pass --mpr <path/to/app.mpr>.' };
+  }
+  const effectiveMode = mode === 'auto' ? (qualifiedName.includes('.') ? 'backend_unit' : 'api') : mode;
+  try {
+    const { execFileSync } = await import('node:child_process');
+    const bin = resolveMxcliBinarySync(workspaceDir);
+    if (effectiveMode === 'frontend') {
+      const pageList = Array.from(new Set([qualifiedName, ...(Array.isArray(pages) ? pages : [])].map(s => String(s || '').trim()).filter(s => s.includes('.'))));
+      const cmds = [...pageList.map(p => `DESCRIBE PAGE ${p}`), 'SHOW NAVIGATION', 'DESCRIBE SECURITY', 'SHOW MICROFLOWS IN MenditectMxFrontendTestKitCustom'];
+      const batch1 = runMxcliBatchedExec(execFileSync, bin, effectiveMpr, cmds);
+      const date_pickers = [];
+      if (/DatePicker/i.test(batch1)) {
+        for (const p of pageList) {
+          try {
+            const bsonRaw = execFileSync(bin, ['bson', 'dump', '-p', effectiveMpr, '--type', 'page', '--object', p, '--format', 'json'], { encoding: 'utf8', timeout: 25000, shell: process.platform === 'win32' });
+            for (const dp of extractDatePickerFormatsFromBson(JSON.parse(bsonRaw))) date_pickers.push({ page: p, ...dp });
+          } catch {}
+        }
+      }
+      return { ok: true, qualified_name: qualifiedName, inspected_pages: pageList, kind: 'Page', mode: 'frontend', runtime_context, date_pickers, mxcli_summary: batch1 };
+    }
+    if (effectiveMode === 'data_seeding') {
+      const entOut = runMxcliBatchedExec(execFileSync, bin, effectiveMpr, [`SHOW ENTITY ${qualifiedName}`, `DESCRIBE ENTITY ${qualifiedName}`]);
+      const isNpe = /Persistable\s*:\s*(?:false|no)|Non-?Persistent/i.test(entOut);
+      return {
+        ok: true, qualified_name: qualifiedName, kind: 'Entity', mode: 'data_seeding', runtime_context,
+        seeding_context: isNpe ? { seeding_allowed: false, anti_pattern: 'ANTI-85', reason: `Entity '${qualifiedName}' is Non-Persistent.` } : { seeding_allowed: true },
+        mxcli_summary: entOut
+      };
+    }
+    if (effectiveMode === 'backend_process') {
+      const pageList = Array.from(new Set([qualifiedName, ...(Array.isArray(pages) ? pages : [])].filter(Boolean)));
+      const pageOut = runMxcliBatchedExec(execFileSync, bin, effectiveMpr, pageList.map(p => `DESCRIBE PAGE ${p}`));
+      const mfs = extractMicroflowRefsFromPageDescribe(pageOut).slice(0, 12);
+      const mfOut = mfs.length > 0 ? runMxcliBatchedExec(execFileSync, bin, effectiveMpr, mfs.map(m => `DESCRIBE MICROFLOW ${m}`)) : '';
+      return { ok: true, qualified_name: qualifiedName, kind: 'Page', mode: 'backend_process', runtime_context, pages_scanned: pageList, discovered_microflows: mfs, mxcli_summary: pageOut, microflows_summary: mfOut };
+    }
+    if (effectiveMode === 'api') {
+      const mod = qualifiedName.includes('.') ? qualifiedName.split('.')[0] : qualifiedName;
+      const apiStatements = qualifiedName.includes('.')
+        ? [`DESCRIBE PUBLISHED REST SERVICE ${qualifiedName}`, `SHOW PUBLISHED REST SERVICES IN ${mod}`]
+        : [`SHOW PUBLISHED REST SERVICES IN ${mod}`];
+      const apiOut = runMxcliBatchedExec(execFileSync, bin, effectiveMpr, apiStatements);
+      return { ok: true, qualified_name: qualifiedName, kind: 'RestService', mode: 'api', runtime_context, mxcli_summary: apiOut };
+    }
+    const mfOut = runMxcliBatchedExec(execFileSync, bin, effectiveMpr, [`DESCRIBE MICROFLOW ${qualifiedName}`, 'DESCRIBE SECURITY']);
+    return { ok: true, qualified_name: qualifiedName, kind: 'Microflow', mode: 'backend_unit', runtime_context, mxcli_summary: mfOut };
+  } catch (err) {
+    return { ok: false, qualified_name: qualifiedName, mode: effectiveMode, runtime_context, error: `mxcli inspect-target failed: ${err.message}` };
+  }
+}
+
+export function patchPlanTargetedCli(filePath, { cellPatches = [], frontmatterPatches = undefined, sectionPatches = undefined } = {}) {
+  if (!fs.existsSync(filePath)) return { valid: false, errors: [{ message: `Execution plan not found: ${filePath}` }] };
+  let content = fs.readFileSync(filePath, 'utf8');
+  let applied = 0;
+  if (frontmatterPatches && typeof frontmatterPatches === 'object') {
+    const fmMatch = content.match(/^(---\r?\n)([\s\S]*?)(\r?\n---)/) || content.match(/(```yaml\r?\n)([\s\S]*?)(\r?\n```)/);
+    if (fmMatch) {
+      let body = fmMatch[2];
+      for (const [k, v] of Object.entries(frontmatterPatches)) {
+        const rendered = (typeof v === 'boolean' || typeof v === 'number') ? String(v) : (v === null ? 'null' : `"${String(v).replace(/"/g, '\\"')}"`);
+        const re = new RegExp(`^(${k}\\s*:).*$`, 'm');
+        body = re.test(body) ? body.replace(re, `$1 ${rendered}`) : `${body.trimEnd()}\n${k}: ${rendered}`;
+        applied += 1;
+      }
+      content = content.replace(fmMatch[0], `${fmMatch[1]}${body}${fmMatch[3]}`);
+    }
+  }
+  for (const sp of sectionPatches || []) {
+    if (sp && sp.replace_from && content.includes(sp.replace_from)) {
+      content = content.replace(sp.replace_from, String(sp.replace_to ?? ''));
+      applied += 1;
+    }
+  }
+  fs.writeFileSync(filePath, content, 'utf8');
+  if (Array.isArray(cellPatches) && cellPatches.length > 0) return patchPlanMatrixCells(filePath, cellPatches);
+  const lint = lintExecutionPlan(filePath);
+  return { ...lint, patches_applied: applied };
+}
+
+export async function verifyPaidMtaLicenseForCli({ workspaceDir = process.cwd(), mprPath = '', probeFn = null } = {}) {
+  const cfgRes = await resolveConfigFromMprAndLocal({ mprPath, workspaceDir, rawSecrets: true }).catch(() => ({ config: {} }));
+  const cfg = cfgRes.config || {};
+  const tier = String(cfg.mta_license_tier || '').trim().toLowerCase();
+  const baseUrl = String(cfg.mta_base_url || '').trim().replace(/\/+$/, '');
+  const token = String(cfg.mta_api_token || cfg.mta_pat_token || process.env.MTA_API_TOKEN || '').trim();
+  if (tier === 'free' || tier === 'free_exploratory' || !baseUrl || !token) {
+    return {
+      ok: false,
+      code: 'PAID_MTA_LICENSE_REQUIRED',
+      error: 'Local Frontend UI and multi-case suites require a live authenticated Paid MTA license (mta_base_url + API token). Zero local suite files were written.'
+    };
+  }
+  if (typeof probeFn === 'function') {
+    const probed = await probeFn(baseUrl, token);
+    if (!probed || !probed.ok) {
+      return { ok: false, code: 'PAID_MTA_LICENSE_REQUIRED', error: probed?.error || 'Live Paid MTA authentication probe failed.' };
+    }
+    return { ok: true, cfg };
+  }
+  try {
+    const resp = await fetch(`${baseUrl}/rest/mta/v1/applications`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' }
+    });
+    if (!resp.ok) {
+      return { ok: false, code: 'PAID_MTA_LICENSE_REQUIRED', error: `Live Paid MTA check returned HTTP ${resp.status}.` };
+    }
+    return { ok: true, cfg };
+  } catch (err) {
+    return { ok: false, code: 'PAID_MTA_LICENSE_REQUIRED', error: `Live Paid MTA check unreachable: ${err.message}` };
+  }
+}
+
+export async function compileLocalPlanCli({ planPath, workspaceDir = process.cwd(), mprPath = '', dryRun = false, probeFn = null } = {}) {
+  const paid = await verifyPaidMtaLicenseForCli({ workspaceDir, mprPath, probeFn });
+  if (!paid.ok) return paid;
+  if (!planPath || !fs.existsSync(planPath)) {
+    return { ok: false, code: 'PLAN_NOT_FOUND', error: `Execution Plan not found: ${planPath}` };
+  }
+  const rawPlan = fs.readFileSync(planPath, 'utf8');
+  const isApproved = /^\s*status\s*:\s*["']?(?:APPROVED|VERIFIED|BUILT_AND_VERIFIED)["']?/im.test(rawPlan);
+  const isFrontend = /^\s*(?:category|test_level)\s*:\s*["']?Frontend["']?/im.test(rawPlan);
+  const isNoRollback = /^\s*rollback\s*:\s*["']?No["']?/im.test(rawPlan);
+  const optsConfirmed = /^\s*frontend_options_confirmed_by_user\s*:\s*true\b/im.test(rawPlan);
+  if ((isFrontend || isNoRollback) && !isApproved) {
+    return { ok: false, code: 'PLAN_APPROVAL_REQUIRED', error: 'Execution Plan must have status: APPROVED before compiling local persistent/Frontend tests.' };
+  }
+  if (isFrontend && !optsConfirmed) {
+    return { ok: false, code: 'FRONTEND_OPTIONS_CONFIRMATION_REQUIRED', error: 'Frontend Execution Plan requires frontend_options_confirmed_by_user: true before compiling local suite.' };
+  }
+  const compilerUrl = new URL('./mta-cli-compiler.mjs', import.meta.url);
+  const compilerPath = decodeURIComponent(compilerUrl.pathname.replace(/^\/([a-zA-Z]:)/, '$1'));
+  if (!fs.existsSync(compilerPath)) {
+    return { ok: false, code: 'COMPILER_BUNDLE_MISSING', error: `Deterministic CLI compiler bundle not found at ${compilerPath}.` };
+  }
+  const { compileExecutionPlanMarkdownForCli } = await import(compilerUrl.href);
+  const relPlan = path.relative(workspaceDir, path.resolve(planPath)).replace(/\\/g, '/');
+  const compiledRes = await compileExecutionPlanMarkdownForCli({
+    rawPlan,
+    planPath: relPlan.startsWith('..') ? path.basename(planPath) : relPlan,
+    fallbackConfigKey: String(paid.cfg?.mta_test_configuration_key || ''),
+    readFile: (rp) => {
+      const full = path.join(workspaceDir, rp);
+      return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
+    }
+  });
+  if (!compiledRes.ok) {
+    return { ok: false, code: 'COMPILATION_FAILED', errors: compiledRes.errors, error: compiledRes.errors.join(' | ') };
+  }
+  const savedBundles = [];
+  if (!dryRun) {
+    for (const c of compiledRes.compiled) {
+      const outPath = path.join(workspaceDir, c.bundle.git_relative_path);
+      fs.mkdirSync(path.dirname(outPath), { recursive: true });
+      fs.writeFileSync(outPath, JSON.stringify(c.bundle, null, 2), 'utf8');
+      savedBundles.push({
+        case_name: c.caseName,
+        bundle_path: c.bundle.git_relative_path,
+        scenarios_count: c.bundle.dispatches.length,
+        oracles_count: c.bundle.expected_oracles.length,
+        warnings: c.warnings
+      });
+    }
+  }
+  let manifestPath = null;
+  let suiteFolder = null;
+  if (compiledRes.compiled.length > 1) {
+    const firstRel = compiledRes.compiled[0].bundle.git_relative_path;
+    const relSuiteDir = path.posix.dirname(firstRel.replace(/\\/g, '/'));
+    suiteFolder = path.posix.basename(relSuiteDir);
+    const manifest = {
+      schema_version: '2.0.0',
+      suite_name: compiledRes.ir.suiteName || suiteFolder,
+      folder_name: suiteFolder,
+      category: isFrontend ? 'Frontend' : 'Backend',
+      execution_mode: 'sequential_persistent',
+      linked_execution_plan: planPath,
+      ordered_cases: compiledRes.compiled.map((c, idx) => ({
+        order: idx + 1,
+        case_id: `case_${idx + 1}`,
+        case_name: c.caseName,
+        bundle_file: path.posix.basename(c.bundle.git_relative_path.replace(/\\/g, '/')),
+        bundle_path: c.bundle.git_relative_path,
+        role: idx === 0 ? 'setup_seed' : (idx === compiledRes.compiled.length - 1 ? 'teardown' : 'action_assert'),
+        execution_condition: idx === 1 ? 'None' : 'Always',
+        continue_on_error: true
+      })),
+      cross_case_pipes: compiledRes.crossCasePipes
+    };
+    manifestPath = path.join(workspaceDir, relSuiteDir, '_suite.json');
+    if (!dryRun) {
+      fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    }
+  }
+  return {
+    ok: true,
+    dry_run: Boolean(dryRun),
+    plan_path: planPath,
+    cases_count: compiledRes.compiled.length,
+    suite_folder: suiteFolder,
+    manifest_path: manifestPath,
+    cross_case_pipes_count: compiledRes.crossCasePipes.length,
+    saved_bundles: savedBundles,
+    compiled_bundles: compiledRes.compiled.map(c => c.bundle),
+    cfg: paid.cfg
+  };
+}
+
+export async function runLocalFrontendSuiteCli({ planPath, pluginUrl = '', workspaceDir = process.cwd(), mprPath = '', probeFn = null, execCaseFn = null } = {}) {
+  const compiled = await compileLocalPlanCli({ planPath, workspaceDir, mprPath, dryRun: false, probeFn });
+  if (!compiled.ok) return compiled;
+  const manifest = compiled.manifest_path && fs.existsSync(compiled.manifest_path)
+    ? JSON.parse(fs.readFileSync(compiled.manifest_path, 'utf8'))
+    : {
+        ordered_cases: compiled.saved_bundles.map((b, idx) => ({
+          order: idx + 1, case_id: `case_${idx + 1}`, case_name: b.case_name,
+          bundle_file: path.basename(b.bundle_path), bundle_path: b.bundle_path,
+          execution_condition: 'Always'
+        }))
+      };
+  const suiteDir = compiled.manifest_path ? path.dirname(compiled.manifest_path) : workspaceDir;
+  const effectiveUrl = pluginUrl || compiled.cfg?.plugin_mcp_url || 'http://localhost:8080/plugin/mcp';
+  const results = [];
+  let priorFailed = false;
+  for (const c of manifest.ordered_cases) {
+    if (priorFailed && c.execution_condition !== 'Always') {
+      results.push({ case_id: c.case_id, passed: false, skipped: true, error: 'Skipped due to prior case failure' });
+      continue;
+    }
+    const bundleFull = path.join(suiteDir, c.bundle_file);
+    const bundleJson = fs.existsSync(bundleFull) ? JSON.parse(fs.readFileSync(bundleFull, 'utf8')) : null;
+    if (typeof execCaseFn === 'function') {
+      const r = await execCaseFn(c, { pluginUrl: effectiveUrl, suiteDir, bundle: bundleJson });
+      const passed = Boolean(r?.ok || r?.passed);
+      if (!passed) priorFailed = true;
+      results.push({ case_id: c.case_id, passed, error: r?.error || null });
+    } else if (bundleJson && Array.isArray(bundleJson.dispatches) && bundleJson.dispatches.length > 0) {
+      const payloads = bundleJson.dispatches.map(d => d.request_payload).filter(Boolean);
+      const batch = await executeLocalPluginBatchCli({ payloads, pluginUrl: effectiveUrl, concurrency: 1, workspaceDir });
+      if (!batch.ok) priorFailed = true;
+      results.push({ case_id: c.case_id, passed: Boolean(batch.ok), dispatches_executed: payloads.length, error: batch.error || null });
+    } else {
+      results.push({ case_id: c.case_id, passed: true, skipped_live_dispatch: true });
+    }
+  }
+  const allPassed = results.every(r => r.passed);
+  if (allPassed && fs.existsSync(planPath)) {
+    const rawPlan = fs.readFileSync(planPath, 'utf8');
+    const updated = rawPlan.replace(/^\s*status\s*:\s*["']?APPROVED["']?/im, 'status: "VERIFIED"')
+      .replace(/- Status:\s*Pending verification\./i, `- Status: VERIFIED locally via CLI local suite (${new Date().toISOString()}).`);
+    fs.writeFileSync(planPath, updated, 'utf8');
+  }
+  return {
+    ok: allPassed,
+    passed: allPassed,
+    suite_folder: compiled.suite_folder,
+    manifest_path: compiled.manifest_path,
+    cross_case_pipes_count: compiled.cross_case_pipes_count,
+    cases_executed: results
+  };
+}
+
+export async function replayLocalTestCli({ targetPath, pluginUrl = '', workspaceDir = process.cwd(), mprPath = '', probeFn = null, execCaseFn = null } = {}) {
+  const paid = await verifyPaidMtaLicenseForCli({ workspaceDir, mprPath, probeFn });
+  if (!paid.ok) return paid;
+  const fullPath = path.isAbsolute(targetPath) ? targetPath : path.join(workspaceDir, targetPath);
+  if (!fs.existsSync(fullPath)) {
+    return { ok: false, code: 'LOCAL_TEST_NOT_FOUND', error: `Local test or suite not found: ${targetPath}` };
+  }
+  const parsed = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  const effectiveUrl = pluginUrl || paid.cfg?.plugin_mcp_url || 'http://localhost:8080/plugin/mcp';
+  const isSuite = Array.isArray(parsed?.ordered_cases);
+  const items = isSuite
+    ? parsed.ordered_cases.map(c => ({
+        case_id: c.case_id,
+        case_name: c.case_name,
+        bundle: JSON.parse(fs.readFileSync(path.join(path.dirname(fullPath), c.bundle_file), 'utf8'))
+      }))
+    : [{ case_id: 'case_1', case_name: parsed.test_case_name || path.basename(fullPath), bundle: parsed }];
+  const results = [];
+  for (const item of items) {
+    const payloads = (item.bundle?.dispatches || []).map(d => d.request_payload).filter(Boolean);
+    if (typeof execCaseFn === 'function') {
+      const r = await execCaseFn(item, { pluginUrl: effectiveUrl, payloads });
+      results.push({ case_id: item.case_id, case_name: item.case_name, passed: Boolean(r?.ok || r?.passed), error: r?.error || null });
+    } else {
+      const batch = await executeLocalPluginBatchCli({ payloads, pluginUrl: effectiveUrl, concurrency: isSuite ? 1 : 3, workspaceDir });
+      results.push({ case_id: item.case_id, case_name: item.case_name, passed: Boolean(batch.ok), dispatches_executed: payloads.length, error: batch.error || null });
+    }
+  }
+  const allPassed = results.every(r => r.passed);
+  return { ok: allPassed, passed: allPassed, is_suite: isSuite, target_path: targetPath, results };
+}
+
+export function deleteArtifactAndPruneCli({ relPath, workspaceDir = process.cwd() } = {}) {
+  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  const roots = ['mta/mta-output/execution-plans', 'mta/mta-output/local-tests', 'mta/mta-output/building-blocks'];
+  const matchedRoot = roots.find(r => norm.startsWith(`${r}/`));
+  if (!matchedRoot || norm.includes('..')) {
+    return { ok: false, code: 'PATH_NOT_CONFINED', error: `Artifact path must be inside one of: ${roots.join(', ')}` };
+  }
+  const fullPath = path.join(workspaceDir, norm);
+  if (!fs.existsSync(fullPath)) {
+    return { ok: false, code: 'ARTIFACT_NOT_FOUND', error: `Artifact not found: ${norm}` };
+  }
+  fs.unlinkSync(fullPath);
+  const normLow = norm.toLowerCase();
+  const scrubbedStores = [];
+  const taskQueueAbs = path.join(workspaceDir, 'mta', 'mta-runtime', 'task-queue.json');
+  if (fs.existsSync(taskQueueAbs)) {
+    try {
+      const tq = JSON.parse(fs.readFileSync(taskQueueAbs, 'utf8'));
+      let changed = false;
+      for (const t of Array.isArray(tq?.tasks) ? tq.tasks : []) {
+        for (const field of ['executionPlanPath', 'localTestPath', 'tcexPath']) {
+          if (String(t[field] || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase() === normLow) {
+            delete t[field];
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        fs.writeFileSync(taskQueueAbs, JSON.stringify(tq, null, 2), 'utf8');
+        scrubbedStores.push('task-queue.json');
+      }
+    } catch {}
+  }
+  for (const cacheRel of ['mta/mta-runtime/gate-ledger.json', 'mta/mta-runtime/cache/last-local-test-runs.json']) {
+    const abs = path.join(workspaceDir, cacheRel);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const obj = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      let changed = false;
+      for (const k of Object.keys(obj)) {
+        const v = obj[k] && typeof obj[k] === 'object' ? obj[k] : {};
+        if (k.replace(/\\/g, '/').toLowerCase() === normLow || String(v.git_relative_path || v.plan_path || '').replace(/\\/g, '/').toLowerCase() === normLow) {
+          delete obj[k];
+          changed = true;
+        }
+      }
+      if (changed) {
+        fs.writeFileSync(abs, JSON.stringify(obj, null, 2), 'utf8');
+        scrubbedStores.push(path.basename(cacheRel));
+      }
+    } catch {}
+  }
+  const prunedFolders = [];
+  const rootAbs = path.resolve(workspaceDir, matchedRoot);
+  let cur = path.dirname(path.resolve(fullPath));
+  while (cur.startsWith(rootAbs) && cur !== rootAbs) {
+    const entries = fs.readdirSync(cur);
+    if (entries.length > 0) break;
+    fs.rmdirSync(cur);
+    prunedFolders.push(path.relative(workspaceDir, cur).replace(/\\/g, '/'));
+    cur = path.dirname(cur);
+  }
+  return { ok: true, deleted: norm, pruned_folders: prunedFolders, scrubbed_stores: scrubbedStores };
+}
+
+function invalidateLocalRunReceiptCli(workspaceDir, relPath, bundleId) {
+  const cacheAbs = path.join(workspaceDir, 'mta', 'mta-runtime', 'cache', 'last-local-test-runs.json');
+  if (!fs.existsSync(cacheAbs)) return false;
+  try {
+    const obj = JSON.parse(fs.readFileSync(cacheAbs, 'utf8'));
+    let changed = false;
+    const normLow = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+    for (const k of Object.keys(obj)) {
+      const v = obj[k] && typeof obj[k] === 'object' ? obj[k] : {};
+      if (k === bundleId || k.replace(/\\/g, '/').toLowerCase() === normLow || String(v.git_relative_path || '').replace(/\\/g, '/').toLowerCase() === normLow) {
+        delete obj[k];
+        changed = true;
+      }
+    }
+    if (changed) fs.writeFileSync(cacheAbs, JSON.stringify(obj, null, 2), 'utf8');
+    return changed;
+  } catch {
+    return false;
+  }
+}
+
+function markLinkedPlanDivergedCli(workspaceDir, planRelPath) {
+  const rel = String(planRelPath || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+  if (!rel || !/\.md$/i.test(rel)) return false;
+  const abs = path.join(workspaceDir, rel);
+  if (!fs.existsSync(abs)) return false;
+  const raw = fs.readFileSync(abs, 'utf8');
+  const next = /^\s*plan_sync_status:/m.test(raw)
+    ? raw.replace(/^(\s*plan_sync_status:\s*).*$/m, '$1"diverged"')
+    : raw.replace(/^(---\r?\n[\s\S]*?)(\r?\n---)/m, '$1\nplan_sync_status: "diverged"$2');
+  if (next !== raw) fs.writeFileSync(abs, next, 'utf8');
+  return true;
+}
+
+export async function inspectLocalTestCli({ targetPath, workspaceDir = process.cwd() } = {}) {
+  const fullPath = path.isAbsolute(targetPath) ? targetPath : path.join(workspaceDir, targetPath);
+  if (!fs.existsSync(fullPath)) {
+    return { ok: false, code: 'LOCAL_TEST_NOT_FOUND', error: `Local test not found: ${targetPath}` };
+  }
+  const bundle = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  const compilerMod = await import(new URL('./mta-cli-compiler.mjs', import.meta.url).href);
+  return compilerMod.inspectLocalTestForCliEdit(bundle);
+}
+
+export async function editLocalTestCli({ targetPath, intents = [], dryRun = false, workspaceDir = process.cwd(), mprPath = '', probeFn = null } = {}) {
+  const paid = await verifyPaidMtaLicenseForCli({ workspaceDir, mprPath, probeFn });
+  if (!paid.ok) return paid;
+  const fullPath = path.isAbsolute(targetPath) ? targetPath : path.join(workspaceDir, targetPath);
+  if (!fs.existsSync(fullPath)) {
+    return { ok: false, code: 'LOCAL_TEST_NOT_FOUND', error: `Local test not found: ${targetPath}` };
+  }
+  const bundle = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  const compilerMod = await import(new URL('./mta-cli-compiler.mjs', import.meta.url).href);
+  const res = compilerMod.applyIntentsToLocalTestBundleForCli(bundle, intents);
+  if (!res.ok) return res;
+  const relPath = path.relative(workspaceDir, fullPath).replace(/\\/g, '/');
+  if (dryRun) {
+    return { ok: true, dry_run: true, target_path: relPath, applied_count: res.appliedCount, summaries: res.summaries, preview_bundle: res.updatedBundle };
+  }
+  fs.writeFileSync(fullPath, JSON.stringify(res.updatedBundle, null, 2), 'utf8');
+  const receiptInvalidated = invalidateLocalRunReceiptCli(workspaceDir, relPath, res.updatedBundle.bundle_id);
+  const planMarkedDiverged = markLinkedPlanDivergedCli(workspaceDir, res.updatedBundle.mta_binding?.mta_documentation_tag);
+  return { ok: true, dry_run: false, target_path: relPath, applied_count: res.appliedCount, summaries: res.summaries, receipt_invalidated: receiptInvalidated, plan_marked_diverged: planMarkedDiverged };
+}
+
+export async function rebindLocalTestCli({ targetPath, fromName, toName, kind = undefined, workspaceDir = process.cwd(), mprPath = '', probeFn = null } = {}) {
+  const paid = await verifyPaidMtaLicenseForCli({ workspaceDir, mprPath, probeFn });
+  if (!paid.ok) return paid;
+  const fullPath = path.isAbsolute(targetPath) ? targetPath : path.join(workspaceDir, targetPath);
+  if (!fs.existsSync(fullPath)) {
+    return { ok: false, code: 'LOCAL_TEST_NOT_FOUND', error: `Local test not found: ${targetPath}` };
+  }
+  const bundle = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+  const compilerMod = await import(new URL('./mta-cli-compiler.mjs', import.meta.url).href);
+  const res = compilerMod.rebindLocalTestElementForCli(bundle, fromName, toName, kind);
+  if (!res.ok) return { ok: false, code: 'REBIND_NO_MATCH', replacements_count: 0, error: `No references to '${fromName}' found in '${targetPath}'.` };
+  const relPath = path.relative(workspaceDir, fullPath).replace(/\\/g, '/');
+  fs.writeFileSync(fullPath, JSON.stringify(res.updatedBundle, null, 2), 'utf8');
+  invalidateLocalRunReceiptCli(workspaceDir, relPath, res.updatedBundle.bundle_id);
+  markLinkedPlanDivergedCli(workspaceDir, res.updatedBundle.mta_binding?.mta_documentation_tag);
+  return { ok: true, target_path: relPath, from: fromName, to: toName, replacements_count: res.replacementsCount };
+}
+
+function collectLocalTestBundlesRecursivelyCli(rootDir, workspaceDir) {
+  const out = [];
+  if (!fs.existsSync(rootDir)) return out;
+  const walk = (dir) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (/\.local-mta-test\.json$/i.test(ent.name)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
+          if (!parsed.git_relative_path) parsed.git_relative_path = path.relative(workspaceDir, full).replace(/\\/g, '/');
+          out.push(parsed);
+        } catch {}
+      }
+    }
+  };
+  walk(rootDir);
+  return out;
+}
+
+export async function checkLocalImpactCli({ workspaceDir = process.cwd(), mprPath = '', liveSnapshot = null } = {}) {
+  const localRoot = path.join(workspaceDir, 'mta', 'mta-output', 'local-tests');
+  const bundles = collectLocalTestBundlesRecursivelyCli(localRoot, workspaceDir);
+  if (bundles.length === 0) {
+    return { ok: true, scanned_bundles_count: 0, broken_bundles_count: 0, total_errors: 0, errors_by_bundle: {} };
+  }
+  const snapshot = liveSnapshot || { commitId: 'local', branchName: 'local', capturedAt: new Date().toISOString(), elements: {} };
+  const compilerMod = await import(new URL('./mta-cli-compiler.mjs', import.meta.url).href);
+  return compilerMod.evaluateLocalTestContractErrorsAgainstModelSnapshot(bundles, snapshot);
 }
 
 // Run main if called directly

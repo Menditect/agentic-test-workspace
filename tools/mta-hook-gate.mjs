@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Menditect MTA IDE Hook Gatekeeper (v1.0.0)
+ * Menditect MTA IDE Hook Gatekeeper (vendor-managed — do not edit manually; overwritten on tool updates).
  * Enforces physical PreToolUse and SessionStart governance across Antigravity,
  * Claude Code, and Cursor hooks by delegating to evaluateHookPayload() in mta-lint.mjs.
  */

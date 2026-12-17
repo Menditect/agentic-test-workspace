@@ -1,4 +1,8 @@
 #!/usr/bin/env node
+/**
+ * Menditect MTA Linter Runner (vendor-managed â€” do not edit manually; overwritten on tool updates).
+ * Verifies the SHA-256 integrity of mta-lint.mjs per PAT-113 / ANTI-62 before executing it.
+ */
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -9,8 +13,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const customLinter = path.join(__dirname, 'mta-lint.custom.mjs');
 const baseLinter = path.join(__dirname, 'mta-lint.mjs');
 
-// PAT-113 / ANTI-62: Pinned normalized (LF) SHA-256 baseline hash for tools/mta-lint.mjs v1.16.0
-const EXPECTED_LINTER_SHA256 = '996750b3d72eee9587fb3a939e789535e559f3099720b8f7ae456d80bd283110';
+// PAT-113 / ANTI-62: Pinned normalized (LF) SHA-256 baseline hash for tools/mta-lint.mjs v1.20.0
+const EXPECTED_LINTER_SHA256 = 'c6742833e8e187148103fb5b0cdddce3639b97b0a2012d86d5d52e7622c0ef5e';
 
 if (fs.existsSync(customLinter)) {
   console.error('[FATAL] Unauthorized local linter override detected at tools/mta-lint.custom.mjs.');

@@ -9,6 +9,10 @@
       "type": "string",
       "description": "URI of the JSON Schema defining this document."
     },
+    "$comment": {
+      "type": "string",
+      "description": "Brief inline documentation explaining the file purpose and manual-edit impact."
+    },
     "mta_license_tier": {
       "type": "string",
       "enum": [
@@ -244,6 +248,16 @@
       "enum": ["local_only", "stage_on_canvas", "auto_push_mta"],
       "default": "local_only",
       "description": "Controls whether unattended/Task-Queue MAIA runs stop at verified Local Tests ('local_only', default), stage pending changes on MTA Test Canvas ('stage_on_canvas'), or auto-push verified tests to MTA Server ('auto_push_mta')."
+    },
+    "enable_beta_building_blocks": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt-in Beta toggle for local-only Reusable Building Blocks in Test Explorer and Test Canvas. Syncing Building Blocks to MTA Server remains blocked while in Beta."
+    },
+    "direct_canvas_edit_without_plan": {
+      "type": "boolean",
+      "default": true,
+      "description": "When enabled (default on Paid), allows MAIA to stage edits to existing Local Tests or MTA Server tests directly on Test Canvas via stage_canvas_changes without authoring a new Execution Plan first."
     }
   },
   "required": [
