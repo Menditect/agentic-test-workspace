@@ -268,6 +268,8 @@ async function main() {
           planPath: filePath,
           workspaceDir: getFlagVal('--dir') || process.cwd(),
           mprPath: getFlagVal('--mpr') || '',
+          loginUsername: getFlagVal('--login-user') || '',
+          loginPassword: getFlagVal('--login-pass') || '',
           dryRun: args.includes('--dry-run')
         });
         console.log(JSON.stringify(result, null, 2));
@@ -4368,11 +4370,6 @@ function validatePat07EmptyBoundaries(stepLedgerTable, variationMatrixTable, met
       addCheck("PAT-08: Object Count Assertion on Sentinel Retrieve", true);
     }
   }
-}
-
-function checksHas(addCheckFn, name) {
-  // helper to check if rule already registered
-  return false;
 }
 
 function validateVariationMatrix(table, addCheck) {
@@ -8716,7 +8713,7 @@ export async function verifyPaidMtaLicenseForCli({ workspaceDir = process.cwd(),
   }
 }
 
-export async function compileLocalPlanCli({ planPath, workspaceDir = process.cwd(), mprPath = '', dryRun = false, probeFn = null } = {}) {
+export async function compileLocalPlanCli({ planPath, workspaceDir = process.cwd(), mprPath = '', loginUsername = '', loginPassword = '', dryRun = false, probeFn = null } = {}) {
   const paid = await verifyPaidMtaLicenseForCli({ workspaceDir, mprPath, probeFn });
   if (!paid.ok) return paid;
   if (!planPath || !fs.existsSync(planPath)) {
@@ -8744,6 +8741,8 @@ export async function compileLocalPlanCli({ planPath, workspaceDir = process.cwd
     rawPlan,
     planPath: relPlan.startsWith('..') ? path.basename(planPath) : relPlan,
     fallbackConfigKey: String(paid.cfg?.mta_test_configuration_key || ''),
+    ...(loginUsername ? { loginUsername } : {}),
+    ...(loginPassword ? { loginPassword } : {}),
     readFile: (rp) => {
       const full = path.join(workspaceDir, rp);
       return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;

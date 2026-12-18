@@ -14,7 +14,7 @@ const customLinter = path.join(__dirname, 'mta-lint.custom.mjs');
 const baseLinter = path.join(__dirname, 'mta-lint.mjs');
 
 // PAT-113 / ANTI-62: Pinned normalized (LF) SHA-256 baseline hash for tools/mta-lint.mjs v1.20.0
-const EXPECTED_LINTER_SHA256 = 'c6742833e8e187148103fb5b0cdddce3639b97b0a2012d86d5d52e7622c0ef5e';
+const EXPECTED_LINTER_SHA256 = 'a32df35dcd551bd33dfe4a12376d5d687495986e8f9fb6f3e5a68a428e0e0457';
 
 if (fs.existsSync(customLinter)) {
   console.error('[FATAL] Unauthorized local linter override detected at tools/mta-lint.custom.mjs.');
